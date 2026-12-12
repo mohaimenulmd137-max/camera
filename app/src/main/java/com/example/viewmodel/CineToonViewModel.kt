@@ -8,7 +8,9 @@ import com.example.data.PreferencesRepository
 import com.example.data.SavedCameraSettings
 import com.example.media.AudioVideoMuxer
 import com.example.media.ExternalAudioHelper
+import com.example.media.StudioAudioRecorder
 import com.example.model.AspectRatioPreset
+import com.example.model.AudioCaptureMode
 import com.example.model.CameraEffectConfig
 import com.example.model.MuxUiState
 import com.example.model.RecordedClip
@@ -21,11 +23,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 class CineToonViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefsRepo = PreferencesRepository(application)
     private val muxer = AudioVideoMuxer(application)
+    private val studioAudioRecorder = StudioAudioRecorder(application)
 
     private val _cameraConfig = MutableStateFlow(CameraEffectConfig())
     val cameraConfig: StateFlow<CameraEffectConfig> = _cameraConfig.asStateFlow()
@@ -47,6 +51,9 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private var pendingStudioAudioUri: Uri? = null
+    private var isStudioAudioActiveForCurrentTake = false
 
     // Combine Studio state
     private val _selectedVideoUri = MutableStateFlow<Uri?>(null)
@@ -82,11 +89,14 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
                     aspectRatio = savedCam.aspectRatio,
                     resolution = savedCam.resolution,
                     fps = savedCam.fps,
+                    smartHdr = savedCam.smartHdr,
+                    lowLightMirrorGlow = savedCam.lowLightMirrorGlow,
                     backgroundBlur = savedCam.backgroundBlur,
                     cartoonAmount = savedCam.cartoonAmount,
                     cartoonSubjectOnly = savedCam.cartoonSubjectOnly,
                     gradeIntensity = savedCam.gradeIntensity,
-                    filmPolish = savedCam.filmPolish
+                    filmPolish = savedCam.filmPolish,
+                    audioCaptureMode = savedCam.audioCaptureMode
                 )
             }
         }
@@ -101,11 +111,14 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
                     aspectRatio = newConfig.aspectRatio,
                     resolution = newConfig.resolution,
                     fps = newConfig.fps,
+                    smartHdr = newConfig.smartHdr,
+                    lowLightMirrorGlow = newConfig.lowLightMirrorGlow,
                     backgroundBlur = newConfig.backgroundBlur,
                     cartoonAmount = newConfig.cartoonAmount,
                     cartoonSubjectOnly = newConfig.cartoonSubjectOnly,
                     gradeIntensity = newConfig.gradeIntensity,
-                    filmPolish = newConfig.filmPolish
+                    filmPolish = newConfig.filmPolish,
+                    audioCaptureMode = newConfig.audioCaptureMode
                 )
             )
         }
@@ -122,9 +135,23 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
         _exposureRange.value = range
     }
 
-    fun onRecordingStarted() {
+    fun onRecordingStarted(canCaptureStudioMic: Boolean) {
         _isRecording.value = true
         _recordingDurationMs.value = 0L
+        pendingStudioAudioUri = null
+        val useAutoMic = _cameraConfig.value.audioCaptureMode == AudioCaptureMode.AUTO_STUDIO_MIC && canCaptureStudioMic
+        isStudioAudioActiveForCurrentTake = if (useAutoMic) {
+            studioAudioRecorder.start()
+        } else {
+            false
+        }
+    }
+
+    fun onStopRecordingRequested() {
+        if (isStudioAudioActiveForCurrentTake) {
+            pendingStudioAudioUri = studioAudioRecorder.stopAndGetUri()
+            isStudioAudioActiveForCurrentTake = false
+        }
     }
 
     fun onRecordingDurationUpdate(durationMs: Long) {
@@ -134,8 +161,14 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
     fun onRecordingFinalized(uriString: String, displayName: String, durationMs: Long) {
         _isRecording.value = false
         _recordingDurationMs.value = 0L
+
+        val capturedAudioUri = pendingStudioAudioUri
+        pendingStudioAudioUri = null
+        isStudioAudioActiveForCurrentTake = false
+
         val cfg = _cameraConfig.value
-        val clip = RecordedClip(
+        val videoUri = Uri.parse(uriString)
+        val silentClip = RecordedClip(
             uriString = uriString,
             displayName = displayName,
             durationMs = durationMs,
@@ -145,18 +178,65 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
             isCombinedWithAudio = false
         )
         viewModelScope.launch {
-            prefsRepo.addRecordedClip(clip)
+            prefsRepo.addRecordedClip(silentClip)
         }
-        _selectedVideoUri.value = Uri.parse(uriString)
+        _selectedVideoUri.value = videoUri
         _selectedVideoName.value = displayName
         _outputAspectRatio.value = cfg.aspectRatio
-        _statusBanner.value = "Silent clip saved! Ready in Combine Studio."
+
+        // If Studio Mic recorded simultaneously, auto-combine video + voice into one final Hollywood MP4!
+        if (capturedAudioUri != null) {
+            _selectedAudioUri.value = capturedAudioUri
+            _selectedAudioName.value = "Studio Voice Track"
+            _muxState.value = MuxUiState.Processing(0, "Combining Studio Voice + Video...")
+            muxer.combine(
+                videoUri = videoUri,
+                audioUri = capturedAudioUri,
+                audioOffsetMs = 0L,
+                outputAspectRatio = cfg.aspectRatio,
+                onProgress = { pct ->
+                    _muxState.value = MuxUiState.Processing(pct, "Combining Hollywood MP4 ($pct%)")
+                },
+                onCompleted = { outputUri, combinedName ->
+                    cleanupTempAudioFile(capturedAudioUri)
+                    val combinedClip = RecordedClip(
+                        uriString = outputUri.toString(),
+                        displayName = combinedName,
+                        durationMs = ExternalAudioHelper.getDurationMs(getApplication(), outputUri),
+                        createdAtMs = System.currentTimeMillis(),
+                        aspectRatioName = cfg.aspectRatio.label,
+                        lutName = cfg.lut.label,
+                        isCombinedWithAudio = true
+                    )
+                    viewModelScope.launch {
+                        prefsRepo.addRecordedClip(combinedClip)
+                    }
+                    _muxState.value = MuxUiState.Completed(outputUri.toString(), combinedName)
+                    _statusBanner.value = "Hollywood Video + Voice saved to Movies/CineToon!"
+                },
+                onError = { err ->
+                    _muxState.value = MuxUiState.Error(err)
+                    _statusBanner.value = "Saved silent video; auto-combine failed ($err). Retry in Combine Studio."
+                }
+            )
+        } else {
+            _statusBanner.value = "Silent clip saved! Pair voice in Combine Studio."
+        }
     }
 
     fun onRecordingError(message: String) {
         _isRecording.value = false
         _recordingDurationMs.value = 0L
+        studioAudioRecorder.stopAndDelete()
+        pendingStudioAudioUri = null
+        isStudioAudioActiveForCurrentTake = false
         _statusBanner.value = message
+    }
+
+    private fun cleanupTempAudioFile(uri: Uri) {
+        if (uri.scheme == "file") {
+            uri.path?.let { path -> runCatching { File(path).delete() } }
+        }
     }
 
     fun clearStatusBanner() {
@@ -230,14 +310,9 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
         _muxState.value = MuxUiState.Idle
     }
 
-    fun deleteClipFromVault(uriString: String) {
-        viewModelScope.launch {
-            prefsRepo.removeRecordedClip(uriString)
-        }
-    }
-
     override fun onCleared() {
         super.onCleared()
+        studioAudioRecorder.stopAndDelete()
         muxer.cancel()
     }
 }

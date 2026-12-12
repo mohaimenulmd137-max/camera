@@ -6,13 +6,20 @@
         android:name="android.hardware.camera.any"
         android:required="true" />
 
-    <!-- Video-only camera capture: mic is intentionally NOT requested so the phone's default Voice Recorder stays free -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Requested only when user selects Built-In Studio Mic Auto-Combine mode -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <queries>
         <intent>
             <action android:name="android.provider.MediaStore.RECORD_SOUND" />
         </intent>
+        <package android:name="com.android.soundrecorder" />
+        <package android:name="com.miui.soundrecorder" />
+        <package android:name="com.sec.android.app.voicenote" />
+        <package android:name="com.google.android.apps.recorder" />
+        <package android:name="com.oplus.soundrecorder" />
+        <package android:name="com.coloros.soundrecorder" />
     </queries>
 
     <application

@@ -175,10 +175,11 @@ class CinemaCameraController(private val context: Context) {
             val ranges = Camera2CameraInfo.from(info)
                 .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                 ?: return null
-            // Prefer exact fixed range if supported, else variable range whose upper matches targetFps
-            ranges.firstOrNull { it.lower == targetFps && it.upper == targetFps }
+            // Prefer adaptive range (lower < upper == targetFps, e.g. [15, 30]) so low-light scenes get longer exposure!
+            ranges.filter { it.upper == targetFps && it.lower < it.upper }
+                .minByOrNull { it.lower }
                 ?: ranges.firstOrNull { it.upper == targetFps }
-                ?: ranges.filter { targetFps in it.lower..it.upper }.minByOrNull { it.upper - it.lower }
+                ?: ranges.filter { targetFps in it.lower..it.upper }.maxByOrNull { it.upper - it.lower }
         } catch (_: Exception) {
             null
         }

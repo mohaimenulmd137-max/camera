@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.model.AspectRatioPreset
+import com.example.model.AudioCaptureMode
 import com.example.model.CameraEffectConfig
 import com.example.model.CinemaLut
 import com.example.model.FpsPreset
@@ -26,10 +27,13 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `default cinema config uses 24p and valid presets`() {
+  fun `default cinema config enables smart hdr mirror glow and studio mic`() {
     val config = CameraEffectConfig()
-    assertEquals(FpsPreset.CINEMA_24, config.fps)
+    assertEquals(FpsPreset.STANDARD_30, config.fps)
     assertEquals(CinemaLut.TEAL_ORANGE, config.lut)
+    assertEquals(AudioCaptureMode.AUTO_STUDIO_MIC, config.audioCaptureMode)
+    assertTrue(config.smartHdr >= 0.8f)
+    assertTrue(config.lowLightMirrorGlow >= 0.7f)
     assertTrue(AspectRatioPreset.entries.size >= 5)
   }
 

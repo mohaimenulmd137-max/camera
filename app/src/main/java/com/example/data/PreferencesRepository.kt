@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AspectRatioPreset
+import com.example.model.AudioCaptureMode
 import com.example.model.CinemaLut
 import com.example.model.DEFAULT_TELEPROMPTER_SCRIPT
 import com.example.model.FpsPreset
@@ -47,11 +48,14 @@ class PreferencesRepository(private val context: Context) {
         val CAM_ASPECT = stringPreferencesKey("cam_aspect")
         val CAM_RES = stringPreferencesKey("cam_res")
         val CAM_FPS = stringPreferencesKey("cam_fps")
+        val CAM_SMART_HDR = floatPreferencesKey("cam_smart_hdr")
+        val CAM_MIRROR_GLOW = floatPreferencesKey("cam_mirror_glow")
         val CAM_BLUR = floatPreferencesKey("cam_blur")
         val CAM_CARTOON = floatPreferencesKey("cam_cartoon")
         val CAM_CARTOON_SUBJECT_ONLY = booleanPreferencesKey("cam_cartoon_subj_only")
         val CAM_GRADE_INTENSITY = floatPreferencesKey("cam_grade_intensity")
         val CAM_FILM_POLISH = floatPreferencesKey("cam_film_polish")
+        val CAM_AUDIO_MODE = stringPreferencesKey("cam_audio_mode")
 
         val RECORDED_CLIPS_JSON = stringPreferencesKey("recorded_clips_json")
     }
@@ -91,13 +95,18 @@ class PreferencesRepository(private val context: Context) {
                 VideoResolutionPreset.valueOf(prefs[Keys.CAM_RES] ?: VideoResolutionPreset.FHD_1080.name)
             }.getOrDefault(VideoResolutionPreset.FHD_1080),
             fps = runCatching {
-                FpsPreset.valueOf(prefs[Keys.CAM_FPS] ?: FpsPreset.CINEMA_24.name)
-            }.getOrDefault(FpsPreset.CINEMA_24),
-            backgroundBlur = prefs[Keys.CAM_BLUR] ?: 0.55f,
-            cartoonAmount = prefs[Keys.CAM_CARTOON] ?: 0.35f,
+                FpsPreset.valueOf(prefs[Keys.CAM_FPS] ?: FpsPreset.STANDARD_30.name)
+            }.getOrDefault(FpsPreset.STANDARD_30),
+            smartHdr = prefs[Keys.CAM_SMART_HDR] ?: 0.85f,
+            lowLightMirrorGlow = prefs[Keys.CAM_MIRROR_GLOW] ?: 0.78f,
+            backgroundBlur = prefs[Keys.CAM_BLUR] ?: 0.60f,
+            cartoonAmount = prefs[Keys.CAM_CARTOON] ?: 0.25f,
             cartoonSubjectOnly = prefs[Keys.CAM_CARTOON_SUBJECT_ONLY] ?: true,
-            gradeIntensity = prefs[Keys.CAM_GRADE_INTENSITY] ?: 0.85f,
-            filmPolish = prefs[Keys.CAM_FILM_POLISH] ?: 0.45f
+            gradeIntensity = prefs[Keys.CAM_GRADE_INTENSITY] ?: 0.80f,
+            filmPolish = prefs[Keys.CAM_FILM_POLISH] ?: 0.35f,
+            audioCaptureMode = runCatching {
+                AudioCaptureMode.valueOf(prefs[Keys.CAM_AUDIO_MODE] ?: AudioCaptureMode.AUTO_STUDIO_MIC.name)
+            }.getOrDefault(AudioCaptureMode.AUTO_STUDIO_MIC)
         )
     }
 
@@ -130,11 +139,14 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.CAM_ASPECT] = settings.aspectRatio.name
             prefs[Keys.CAM_RES] = settings.resolution.name
             prefs[Keys.CAM_FPS] = settings.fps.name
+            prefs[Keys.CAM_SMART_HDR] = settings.smartHdr
+            prefs[Keys.CAM_MIRROR_GLOW] = settings.lowLightMirrorGlow
             prefs[Keys.CAM_BLUR] = settings.backgroundBlur
             prefs[Keys.CAM_CARTOON] = settings.cartoonAmount
             prefs[Keys.CAM_CARTOON_SUBJECT_ONLY] = settings.cartoonSubjectOnly
             prefs[Keys.CAM_GRADE_INTENSITY] = settings.gradeIntensity
             prefs[Keys.CAM_FILM_POLISH] = settings.filmPolish
+            prefs[Keys.CAM_AUDIO_MODE] = settings.audioCaptureMode.name
         }
     }
 
@@ -164,9 +176,12 @@ data class SavedCameraSettings(
     val aspectRatio: AspectRatioPreset,
     val resolution: VideoResolutionPreset,
     val fps: FpsPreset,
+    val smartHdr: Float,
+    val lowLightMirrorGlow: Float,
     val backgroundBlur: Float,
     val cartoonAmount: Float,
     val cartoonSubjectOnly: Boolean,
     val gradeIntensity: Float,
-    val filmPolish: Float
+    val filmPolish: Float,
+    val audioCaptureMode: AudioCaptureMode
 )

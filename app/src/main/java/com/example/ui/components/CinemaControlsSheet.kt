@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.AspectRatioPreset
@@ -53,7 +54,8 @@ import com.example.ui.theme.TextSecondary
 import kotlin.math.roundToInt
 
 /**
- * Hollywood Grade, Subject Bokeh Blur, Subtle Cartoon Stylizer, and Video Size/FPS sheet.
+ * Hollywood Grade, iPhone Smart HDR, Low-Light Mirror Glow, Subject Bokeh Blur,
+ * Subtle Cartoon Stylizer, and Video Size/FPS sheet.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,7 +142,26 @@ fun CinemaControlsSheet(
                 }
             }
 
-            // 2) Subject Bokeh Blur & Cartoon Intensity
+            // 2) iPhone Smart HDR & Low-Light Mirror Clarity
+            SliderControlRow(
+                label = "Low-Light Mirror Face Glow",
+                valueText = "${(config.lowLightMirrorGlow * 100).roundToInt()}%",
+                value = config.lowLightMirrorGlow,
+                accentColor = AmberGold,
+                onValueChange = { onConfigChange(config.copy(lowLightMirrorGlow = it)) },
+                testTag = "slider_mirror_glow"
+            )
+
+            SliderControlRow(
+                label = "Smart HDR (Sun Highlight Guard)",
+                valueText = "${(config.smartHdr * 100).roundToInt()}%",
+                value = config.smartHdr,
+                accentColor = TealAccent,
+                onValueChange = { onConfigChange(config.copy(smartHdr = it)) },
+                testTag = "slider_smart_hdr"
+            )
+
+            // 3) Subject Bokeh Blur & Cartoon Intensity
             SliderControlRow(
                 label = "Subject Bokeh Background Blur",
                 valueText = "${(config.backgroundBlur * 100).roundToInt()}%",
@@ -206,7 +227,7 @@ fun CinemaControlsSheet(
                 }
             }
 
-            // 3) Video Frame Size (Aspect Ratio)
+            // 4) Video Frame Size (Aspect Ratio)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Video Size / Aspect Ratio", style = MaterialTheme.typography.titleMedium)
                 Row(
@@ -232,27 +253,22 @@ fun CinemaControlsSheet(
                 }
             }
 
-            // 4) Resolution & Cinema FPS
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Resolution", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        VideoResolutionPreset.entries.forEach { res ->
-                            FilterChip(
-                                selected = config.resolution == res,
-                                onClick = { onConfigChange(config.copy(resolution = res)) },
-                                label = { Text(res.label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = TealAccent,
-                                    selectedLabelColor = CinemaObsidian,
-                                    containerColor = CinemaPanel,
-                                    labelColor = TextPrimary
-                                )
+            // 5) Resolution & Cinema FPS
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Resolution", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    VideoResolutionPreset.entries.forEach { res ->
+                        FilterChip(
+                            selected = config.resolution == res,
+                            onClick = { onConfigChange(config.copy(resolution = res)) },
+                            label = { Text(res.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = TealAccent,
+                                selectedLabelColor = CinemaObsidian,
+                                containerColor = CinemaPanel,
+                                labelColor = TextPrimary
                             )
-                        }
+                        )
                     }
                 }
             }
@@ -286,7 +302,7 @@ private fun SliderControlRow(
     label: String,
     valueText: String,
     value: Float,
-    accentColor: androidx.compose.ui.graphics.Color,
+    accentColor: Color,
     onValueChange: (Float) -> Unit,
     testTag: String
 ) {

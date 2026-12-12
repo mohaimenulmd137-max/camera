@@ -208,6 +208,8 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 viewportHeight = target.height,
                 lutPreset = cfg.lut.id,
                 gradeIntensity = cfg.gradeIntensity,
+                smartHdr = cfg.smartHdr,
+                lowLightGlow = cfg.lowLightMirrorGlow,
                 bgBlur = cfg.backgroundBlur,
                 cartoonAmount = cfg.cartoonAmount,
                 cartoonSubjectOnly = cfg.cartoonSubjectOnly,

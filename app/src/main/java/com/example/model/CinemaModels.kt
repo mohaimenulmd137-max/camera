@@ -4,6 +4,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import kotlinx.serialization.Serializable
 
+enum class AudioCaptureMode(val label: String, val subtitle: String) {
+    AUTO_STUDIO_MIC(
+        label = "Studio Mic · Auto Combine",
+        subtitle = "Records HD voice alongside video and merges automatically"
+    ),
+    EXTERNAL_RECORDER_APP(
+        label = "External Recorder · Mic Free",
+        subtitle = "Silent video only; combine later with phone's recorder file"
+    )
+}
+
 enum class CinemaLut(
     val id: Int,
     val label: String,
@@ -48,8 +59,8 @@ enum class CinemaLut(
     ),
     NATURAL_PRO(
         id = 0,
-        label = "Natural Pro",
-        badge = "RAW",
+        label = "iPhone HDR",
+        badge = "HDR",
         swatchPrimary = Color(0xFFE2E8F0),
         swatchSecondary = Color(0xFF475569)
     )
@@ -58,7 +69,7 @@ enum class CinemaLut(
 enum class AspectRatioPreset(
     val label: String,
     val subtitle: String,
-    val ratio: Float, // width / height in landscape terms or exact target ratio
+    val ratio: Float,
     val isPortraitNative: Boolean = false
 ) {
     ANAMORPHIC_239("2.39:1", "Hollywood Scope", 2.39f, false),
@@ -99,19 +110,23 @@ enum class TeleprompterColor(val label: String, val colorLong: Long) {
 
 data class CameraEffectConfig(
     val lut: CinemaLut = CinemaLut.TEAL_ORANGE,
-    val gradeIntensity: Float = 0.85f,
-    val backgroundBlur: Float = 0.55f,
-    val cartoonAmount: Float = 0.35f,
+    val gradeIntensity: Float = 0.80f,
+    val smartHdr: Float = 0.85f,         // Sunlight highlight roll-off + balanced dynamic range
+    val lowLightMirrorGlow: Float = 0.78f, // Low-light subject relighting + bilateral skin clarity
+    val backgroundBlur: Float = 0.60f,
+    val cartoonAmount: Float = 0.25f,
     val cartoonSubjectOnly: Boolean = true,
-    val filmPolish: Float = 0.45f, // grain + vignette + halation
+    val filmPolish: Float = 0.35f,
     val aspectRatio: AspectRatioPreset = AspectRatioPreset.REELS_9_16,
     val resolution: VideoResolutionPreset = VideoResolutionPreset.FHD_1080,
-    val fps: FpsPreset = FpsPreset.CINEMA_24,
+    val fps: FpsPreset = FpsPreset.STANDARD_30,
     val exposureIndex: Int = 0,
     val isFrontCamera: Boolean = false,
     val isTorchOn: Boolean = false,
+    val isFrontFillLightOn: Boolean = false,
     val isFocusLocked: Boolean = false,
-    val linearZoom: Float = 0f
+    val linearZoom: Float = 0f,
+    val audioCaptureMode: AudioCaptureMode = AudioCaptureMode.AUTO_STUDIO_MIC
 )
 
 data class TeleprompterConfig(
@@ -120,7 +135,7 @@ data class TeleprompterConfig(
     val isFullScreen: Boolean = false,
     val isMirrored: Boolean = false,
     val scriptText: String = DEFAULT_TELEPROMPTER_SCRIPT,
-    val scrollSpeedPxPerSec: Float = 42f, // 10f (very slow) to 240f (very fast)
+    val scrollSpeedPxPerSec: Float = 42f,
     val fontSizeSp: Float = 22f,
     val fontWeight: TeleprompterWeight = TeleprompterWeight.BOLD,
     val textColor: TeleprompterColor = TeleprompterColor.WHITE,
@@ -151,7 +166,6 @@ sealed interface MuxUiState {
 
 const val DEFAULT_TELEPROMPTER_SCRIPT =
     "Welcome to CineToon Studio.\n\n" +
-    "Hold steady and look right into the lens.\n" +
-    "Remember: this camera records pure silent video, keeping your microphone 100% free for your phone's Voice Recorder.\n\n" +
-    "Clap once at the start so you can sync your voice effortlessly in the Combine Studio.\n\n" +
-    "Drag this teleprompter anywhere on screen, resize the corner handle, or adjust the speed from ultra-slow to rapid-fire!"
+    "Look right into the camera lens.\n" +
+    "With Smart HDR and Low-Light Mirror Glow active, your face stays crystal clear even in low light or bright sunlight.\n\n" +
+    "Drag this teleprompter anywhere on screen, resize the corner handle, or adjust speed and font thickness!"

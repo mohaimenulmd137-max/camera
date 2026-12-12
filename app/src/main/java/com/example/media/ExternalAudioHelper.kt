@@ -8,32 +8,49 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 
 /**
- * Helper for launching the phone's default Voice Recorder app and reading audio metadata
- * without broad storage permissions (uses zero-permission SAF / standard Intents).
+ * Helper for launching the phone's standalone Voice Recorder app (so switching back to CineToon
+ * doesn't cancel a modal RECORD_SOUND_ACTION sub-activity) and reading media metadata.
  */
 object ExternalAudioHelper {
 
+    private val knownRecorderPackages = listOf(
+        "com.miui.soundrecorder",
+        "com.sec.android.app.voicenote",
+        "com.google.android.apps.recorder",
+        "com.oplus.soundrecorder",
+        "com.coloros.soundrecorder",
+        "com.android.soundrecorder"
+    )
+
     fun launchDefaultVoiceRecorder(context: Context): Boolean {
-        val recordIntent = Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pm = context.packageManager
+
+        // 1) Try launching a known standalone Voice Recorder app in its own separate task
+        for (pkg in knownRecorderPackages) {
+            val launchIntent = pm.getLaunchIntentForPackage(pkg)
+            if (launchIntent != null) {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                context.startActivity(launchIntent)
+                return true
+            }
         }
-        if (recordIntent.resolveActivity(context.packageManager) != null) {
-            context.startActivity(recordIntent)
+
+        // 2) Resolve whatever handles RECORD_SOUND_ACTION and launch its main app launcher if available
+        val probeIntent = Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION)
+        val resolvedPkg = probeIntent.resolveActivity(pm)?.packageName
+        if (resolvedPkg != null) {
+            val mainLaunch = pm.getLaunchIntentForPackage(resolvedPkg)
+            if (mainLaunch != null) {
+                mainLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                context.startActivity(mainLaunch)
+                return true
+            }
+            probeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(probeIntent)
             return true
         }
-        // Fallback: try chooser for audio recorder / sound category
-        val fallbackIntent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_APP_MUSIC)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return runCatching {
-            if (fallbackIntent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(fallbackIntent)
-                true
-            } else {
-                false
-            }
-        }.getOrDefault(false)
+
+        return false
     }
 
     fun getDisplayName(context: Context, uri: Uri): String {

@@ -37,8 +37,11 @@ import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HdrStrong
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Subtitles
@@ -48,6 +51,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -65,6 +69,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -80,6 +86,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.camera.CinemaCameraController
 import com.example.media.ExternalAudioHelper
+import com.example.model.AudioCaptureMode
+import com.example.model.MuxUiState
 import com.example.ui.components.AudioBridgeSheet
 import com.example.ui.components.CinemaControlsSheet
 import com.example.ui.components.TeleprompterEditorSheet
@@ -111,6 +119,7 @@ fun CameraStudioScreen(
     val exposureRange by viewModel.exposureRange.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val recordedClips by viewModel.recordedClips.collectAsStateWithLifecycle()
+    val muxState by viewModel.muxState.collectAsStateWithLifecycle()
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -119,15 +128,43 @@ fun CameraStudioScreen(
         )
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
     }
 
+    val cameraController = remember(context) { CinemaCameraController(context) }
+
+    val startRecordingWithMicCheck = {
+        val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        hasMicPermission = micGranted
+        cameraController.startSilentRecording(
+            onStarted = { viewModel.onRecordingStarted(canCaptureStudioMic = micGranted) },
+            onDurationUpdateMs = viewModel::onRecordingDurationUpdate,
+            onFinalized = viewModel::onRecordingFinalized,
+            onError = viewModel::onRecordingError
+        )
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted
+        startRecordingWithMicCheck()
+    }
+
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -137,7 +174,6 @@ fun CameraStudioScreen(
     var showQuickStylizer by remember { mutableStateOf(false) }
     var focusRingPoint by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
-    val cameraController = remember(context) { CinemaCameraController(context) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
 
     DisposableEffect(Unit) {
@@ -146,7 +182,6 @@ fun CameraStudioScreen(
         }
     }
 
-    // Re-bind when hardware/stream properties change (lens, fps, resolution)
     LaunchedEffect(
         hasCameraPermission,
         previewViewRef,
@@ -166,7 +201,6 @@ fun CameraStudioScreen(
         }
     }
 
-    // Update live GL uniforms, zoom, torch, and EV without rebinding camera
     LaunchedEffect(cameraConfig) {
         cameraController.applyLiveControls(cameraConfig)
     }
@@ -178,10 +212,10 @@ fun CameraStudioScreen(
     ) {
         if (!hasCameraPermission) {
             CameraPermissionGate(
-                onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) }
+                onRequestPermission = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
             )
         } else {
-            // 1) Live CameraX Preview with GL Hollywood/Cartoon/Bokeh Shader
+            // 1) Live CameraX Preview with iPhone Smart HDR + Low-Light Mirror Glow + Bokeh + Cartoon Shader
             AndroidView(
                 factory = { ctx ->
                     PreviewView(ctx).apply {
@@ -205,6 +239,20 @@ fun CameraStudioScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
+            // Soft Studio Screen Fill-Light for Front Camera Low-Light Selfies
+            if (cameraConfig.isFrontCamera && cameraConfig.isFrontFillLightOn) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .border(16.dp, Color(0xCCFFF3DA))
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(Color.Transparent, Color(0x33FFF0D1))
+                            )
+                        )
+                )
+            }
+
             // Cinema Aspect Ratio Framing Guides (non-destructive ARRI monitor style)
             AspectRatioFramingGuide(
                 targetRatio = cameraConfig.aspectRatio.ratio,
@@ -225,7 +273,7 @@ fun CameraStudioScreen(
                 )
             }
 
-            // Subtle top & bottom gradient scrims for monitor HUD legibility
+            // Top & bottom gradient scrims
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -240,10 +288,10 @@ fun CameraStudioScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(250.dp)
+                    .height(280.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, CinemaObsidian.copy(alpha = 0.90f))
+                            listOf(Color.Transparent, CinemaObsidian.copy(alpha = 0.92f))
                         )
                     )
             )
@@ -261,17 +309,21 @@ fun CameraStudioScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Silent Video & Mic Free Badge OR REC Timer
+                    val isAutoMic = cameraConfig.audioCaptureMode == AudioCaptureMode.AUTO_STUDIO_MIC
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = if (isRecording) CinemaRed.copy(alpha = 0.92f) else CinemaPanel.copy(alpha = 0.85f),
                         border = androidx.compose.foundation.BorderStroke(
                             1.dp,
-                            if (isRecording) CinemaRed else TealAccent.copy(alpha = 0.6f)
+                            when {
+                                isRecording -> CinemaRed
+                                isAutoMic -> AmberGold.copy(alpha = 0.7f)
+                                else -> TealAccent.copy(alpha = 0.65f)
+                            }
                         ),
-                        modifier = Modifier.clickable {
-                            if (!isRecording) showAudioBridgeSheet = true
-                        }
+                        modifier = Modifier
+                            .clickable { if (!isRecording) showAudioBridgeSheet = true }
+                            .testTag("top_audio_mode_pill")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -292,21 +344,20 @@ fun CameraStudioScreen(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Rounded.MicOff,
-                                    contentDescription = "Video only mic free",
-                                    tint = TealAccent,
+                                    imageVector = if (isAutoMic) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                                    contentDescription = "Audio capture mode",
+                                    tint = if (isAutoMic) AmberGold else TealAccent,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = stringResource(R.string.silent_mode_badge),
+                                    text = if (isAutoMic) "STUDIO MIC · AUTO" else stringResource(R.string.silent_mode_badge),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = TealAccent
+                                    color = if (isAutoMic) AmberGold else TealAccent
                                 )
                             }
                         }
                     }
 
-                    // Format Telemetry Pill (Aspect / Resolution / FPS)
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = CinemaPanel.copy(alpha = 0.85f),
@@ -324,7 +375,7 @@ fun CameraStudioScreen(
                     }
                 }
 
-                // Quick Action Strip: Teleprompter Toggle + Audio Recorder Link
+                // Quick Action Strip: Teleprompter Toggle + Audio Mode Link
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -369,7 +420,7 @@ fun CameraStudioScreen(
                         color = CinemaPanel.copy(alpha = 0.82f),
                         border = androidx.compose.foundation.BorderStroke(1.dp, CinemaBorder),
                         modifier = Modifier
-                            .clickable { showAudioBridgeSheet = true }
+                            .clickable { if (!isRecording) showAudioBridgeSheet = true }
                             .testTag("open_audio_bridge_pill")
                     ) {
                         Row(
@@ -379,12 +430,12 @@ fun CameraStudioScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = "Phone Voice Recorder bridge",
+                                contentDescription = "Audio settings and recorder bridge",
                                 tint = AmberGold,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Phone Mic App",
+                                text = "Audio Mode",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextPrimary
                             )
@@ -404,7 +455,7 @@ fun CameraStudioScreen(
                     .navigationBarsPadding()
             )
 
-            // 4) Right Edge Camera Hardware Controls (Flip, Torch, AE/AF Lock)
+            // 4) Right Edge Camera Hardware Controls (Flip, Torch / Front Fill Light, AE/AF Lock)
             Column(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -419,14 +470,30 @@ fun CameraStudioScreen(
                         isActive = cameraConfig.isFrontCamera,
                         onClick = {
                             viewModel.updateCameraConfig(
-                                cameraConfig.copy(isFrontCamera = !cameraConfig.isFrontCamera, isTorchOn = false)
+                                cameraConfig.copy(
+                                    isFrontCamera = !cameraConfig.isFrontCamera,
+                                    isTorchOn = false,
+                                    isFrontFillLightOn = false
+                                )
                             )
                         },
                         testTag = "switch_camera_button"
                     )
                 }
 
-                if (!cameraConfig.isFrontCamera) {
+                if (cameraConfig.isFrontCamera) {
+                    HardwareCircleButton(
+                        icon = Icons.Rounded.LightMode,
+                        contentDescription = "Toggle soft front selfie fill light",
+                        isActive = cameraConfig.isFrontFillLightOn,
+                        onClick = {
+                            viewModel.updateCameraConfig(
+                                cameraConfig.copy(isFrontFillLightOn = !cameraConfig.isFrontFillLightOn)
+                            )
+                        },
+                        testTag = "front_fill_light_button"
+                    )
+                } else {
                     HardwareCircleButton(
                         icon = if (cameraConfig.isTorchOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
                         contentDescription = "Toggle flash light",
@@ -459,7 +526,35 @@ fun CameraStudioScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Expandable Quick Subject Blur & Cartoon Sliders
+                // Live Auto-Combine progress bar right after stopping a Studio Mic take
+                val currentMux = muxState
+                if (currentMux is MuxUiState.Processing) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = CinemaPanel.copy(alpha = 0.94f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, AmberGold),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = currentMux.stageLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AmberGold
+                            )
+                            LinearProgressIndicator(
+                                progress = { currentMux.progressPercent / 100f },
+                                color = AmberGold,
+                                trackColor = CinemaBorder,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                // Expandable Quick Smart HDR, Mirror Glow, Subject Blur, Cartoon & Zoom Sliders
                 AnimatedVisibility(visible = showQuickStylizer) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -469,8 +564,20 @@ fun CameraStudioScreen(
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            QuickSlider(
+                                label = "Mirror Glow",
+                                value = cameraConfig.lowLightMirrorGlow,
+                                color = AmberGold,
+                                onValueChange = { viewModel.updateCameraConfig(cameraConfig.copy(lowLightMirrorGlow = it)) }
+                            )
+                            QuickSlider(
+                                label = "Smart HDR",
+                                value = cameraConfig.smartHdr,
+                                color = TealAccent,
+                                onValueChange = { viewModel.updateCameraConfig(cameraConfig.copy(smartHdr = it)) }
+                            )
                             QuickSlider(
                                 label = "Subject Blur",
                                 value = cameraConfig.backgroundBlur,
@@ -493,7 +600,7 @@ fun CameraStudioScreen(
                     }
                 }
 
-                // Quick Cinema Chips (LUT + Blur/Toon toggle)
+                // Quick Cinema Chips (LUT + Mirror/HDR + Blur/Toon toggle)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
@@ -505,14 +612,21 @@ fun CameraStudioScreen(
                         isHighlighted = true,
                         onClick = { showControlsSheet = true }
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
+                    QuickStatusChip(
+                        icon = Icons.Rounded.HdrStrong,
+                        label = "Glow ${(cameraConfig.lowLightMirrorGlow * 100).roundToInt()}%",
+                        isHighlighted = cameraConfig.lowLightMirrorGlow > 0.05f,
+                        onClick = { showQuickStylizer = !showQuickStylizer }
+                    )
+                    Spacer(Modifier.width(6.dp))
                     QuickStatusChip(
                         icon = Icons.Rounded.BlurOn,
                         label = "Blur ${(cameraConfig.backgroundBlur * 100).roundToInt()}%",
                         isHighlighted = cameraConfig.backgroundBlur > 0.05f,
                         onClick = { showQuickStylizer = !showQuickStylizer }
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     QuickStatusChip(
                         icon = Icons.Rounded.AutoAwesome,
                         label = "Toon ${(cameraConfig.cartoonAmount * 100).roundToInt()}%",
@@ -527,7 +641,6 @@ fun CameraStudioScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Combine Studio Button
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
@@ -559,7 +672,6 @@ fun CameraStudioScreen(
                         )
                     }
 
-                    // Cinema Shutter Button
                     val shutterCorner by animateDpAsState(
                         targetValue = if (isRecording) 10.dp else 32.dp,
                         label = "shutterCorner"
@@ -580,14 +692,12 @@ fun CameraStudioScreen(
                             .border(3.dp, ringColor, CircleShape)
                             .clickable {
                                 if (isRecording) {
+                                    viewModel.onStopRecordingRequested()
                                     cameraController.stopRecording()
+                                } else if (cameraConfig.audioCaptureMode == AudioCaptureMode.AUTO_STUDIO_MIC && !hasMicPermission) {
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 } else {
-                                    cameraController.startSilentRecording(
-                                        onStarted = viewModel::onRecordingStarted,
-                                        onDurationUpdateMs = viewModel::onRecordingDurationUpdate,
-                                        onFinalized = viewModel::onRecordingFinalized,
-                                        onError = viewModel::onRecordingError
-                                    )
+                                    startRecordingWithMicCheck()
                                 }
                             }
                             .testTag("record_shutter_button"),
@@ -601,7 +711,6 @@ fun CameraStudioScreen(
                         )
                     }
 
-                    // Pro Controls / Format Sheet Button
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
@@ -636,7 +745,6 @@ fun CameraStudioScreen(
             }
         }
 
-        // Toast / Snackbar for finalized clip or errors
         statusBanner?.let { msg ->
             Snackbar(
                 modifier = Modifier
@@ -650,7 +758,7 @@ fun CameraStudioScreen(
                         viewModel.clearStatusBanner()
                         onNavigateToCombineStudio()
                     }) {
-                        Text("Combine", color = AmberGold)
+                        Text("Studio", color = AmberGold)
                     }
                 },
                 dismissAction = {
@@ -683,6 +791,10 @@ fun CameraStudioScreen(
 
     if (showAudioBridgeSheet) {
         AudioBridgeSheet(
+            currentMode = cameraConfig.audioCaptureMode,
+            onSelectMode = { mode ->
+                viewModel.updateCameraConfig(cameraConfig.copy(audioCaptureMode = mode))
+            },
             onLaunchVoiceRecorder = {
                 val launched = ExternalAudioHelper.launchDefaultVoiceRecorder(context)
                 if (!launched) {
@@ -794,7 +906,7 @@ private fun QuickStatusChip(
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -802,7 +914,7 @@ private fun QuickStatusChip(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (isHighlighted) AmberGold else TextSecondary,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(13.dp)
             )
             Text(
                 text = label,
@@ -822,13 +934,13 @@ private fun QuickSlider(
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = color,
-            modifier = Modifier.width(86.dp)
+            modifier = Modifier.width(82.dp)
         )
         Slider(
             value = value,
@@ -841,13 +953,13 @@ private fun QuickSlider(
             ),
             modifier = Modifier
                 .weight(1f)
-                .height(28.dp)
+                .height(26.dp)
         )
         Text(
             text = "${(value * 100).roundToInt()}%",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
-            modifier = Modifier.width(36.dp)
+            modifier = Modifier.width(34.dp)
         )
     }
 }
@@ -875,28 +987,22 @@ private fun AspectRatioFramingGuide(
         val bottom = top + frameH
 
         val scrim = Color(0x55000000)
-        // Subtle outer cinema matte guides
-        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset.Zero, size = androidx.compose.ui.geometry.Size(size.width, top))
-        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset(0f, bottom), size = androidx.compose.ui.geometry.Size(size.width, size.height - bottom))
-        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset(0f, top), size = androidx.compose.ui.geometry.Size(left, frameH))
-        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset(right, top), size = androidx.compose.ui.geometry.Size(size.width - right, frameH))
+        drawRect(scrim, topLeft = Offset.Zero, size = Size(size.width, top))
+        drawRect(scrim, topLeft = Offset(0f, bottom), size = Size(size.width, size.height - bottom))
+        drawRect(scrim, topLeft = Offset(0f, top), size = Size(left, frameH))
+        drawRect(scrim, topLeft = Offset(right, top), size = Size(size.width - right, frameH))
 
-        // Crisp ARRI-style corner ticks
         val tick = 18.dp.toPx()
         val stroke = 1.5.dp.toPx()
         val guideColor = Color(0xCCF5A623)
-        // Top-Left
-        drawLine(guideColor, androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Offset(left + tick, top), stroke)
-        drawLine(guideColor, androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Offset(left, top + tick), stroke)
-        // Top-Right
-        drawLine(guideColor, androidx.compose.ui.geometry.Offset(right, top), androidx.compose.ui.geometry.Offset(right - tick, top), stroke)
-        drawLine(guideColor, androidx.compose.ui.geometry.Offset(right, top), androidx.compose.ui.geometry.Offset(right, top + tick), stroke)
-        // Bottom-Left
-        drawLine(guideColor, androidx.compose.ui.geometry.Offset(left, bottom), androidx.compose.ui.geometry.Offset(left + tick, bottom), stroke)
-        drawLine(guideColor, androidx.compose.ui.geometry.Offset(left, bottom), androidx.compose.ui.geometry.Offset(left, bottom - tick), stroke)
-        // Bottom-Right
-        drawLine(guideColor, androidx.compose.ui.geometry.Offset(right, bottom), androidx.compose.ui.geometry.Offset(right - tick, bottom), stroke)
-        drawLine(guideColor, androidx.compose.ui.geometry.Offset(right, bottom), androidx.compose.ui.geometry.Offset(right, bottom - tick), stroke)
+        drawLine(guideColor, Offset(left, top), Offset(left + tick, top), stroke)
+        drawLine(guideColor, Offset(left, top), Offset(left, top + tick), stroke)
+        drawLine(guideColor, Offset(right, top), Offset(right - tick, top), stroke)
+        drawLine(guideColor, Offset(right, top), Offset(right, top + tick), stroke)
+        drawLine(guideColor, Offset(left, bottom), Offset(left + tick, bottom), stroke)
+        drawLine(guideColor, Offset(left, bottom), Offset(left, bottom - tick), stroke)
+        drawLine(guideColor, Offset(right, bottom), Offset(right - tick, bottom), stroke)
+        drawLine(guideColor, Offset(right, bottom), Offset(right, bottom - tick), stroke)
     }
 }
 
