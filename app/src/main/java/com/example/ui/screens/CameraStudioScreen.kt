@@ -120,6 +120,8 @@ fun CameraStudioScreen(
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val recordedClips by viewModel.recordedClips.collectAsStateWithLifecycle()
     val muxState by viewModel.muxState.collectAsStateWithLifecycle()
+    val activeMicInfo by viewModel.activeMicInfo.collectAsStateWithLifecycle()
+    val micLevel by viewModel.micLevel.collectAsStateWithLifecycle()
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -342,17 +344,43 @@ fun CameraStudioScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White
                                 )
+                                if (isAutoMic) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(40.dp)
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(Color.Black.copy(alpha = 0.35f))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(micLevel.coerceIn(0.08f, 1f))
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(if (micLevel > 0.85f) AmberGold else TealAccent)
+                                        )
+                                    }
+                                }
                             } else {
                                 Icon(
                                     imageVector = if (isAutoMic) Icons.Rounded.Mic else Icons.Rounded.MicOff,
                                     contentDescription = "Audio capture mode",
-                                    tint = if (isAutoMic) AmberGold else TealAccent,
+                                    tint = when {
+                                        isAutoMic && activeMicInfo.isExternalUsb -> TealAccent
+                                        isAutoMic -> AmberGold
+                                        else -> TealAccent
+                                    },
                                     modifier = Modifier.size(14.dp)
                                 )
+                                val micLabel = when {
+                                    !isAutoMic -> stringResource(R.string.silent_mode_badge)
+                                    activeMicInfo.isExternalUsb -> "${activeMicInfo.displayName} · BOOST"
+                                    else -> "STUDIO MIC · +20dB"
+                                }
                                 Text(
-                                    text = if (isAutoMic) "STUDIO MIC · AUTO" else stringResource(R.string.silent_mode_badge),
+                                    text = micLabel,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isAutoMic) AmberGold else TealAccent
+                                    color = if (isAutoMic && !activeMicInfo.isExternalUsb) AmberGold else TealAccent
                                 )
                             }
                         }
@@ -790,10 +818,16 @@ fun CameraStudioScreen(
     }
 
     if (showAudioBridgeSheet) {
+        LaunchedEffect(Unit) { viewModel.refreshMicInfo() }
         AudioBridgeSheet(
             currentMode = cameraConfig.audioCaptureMode,
+            currentBoost = cameraConfig.micBoostLevel,
+            activeMicInfo = activeMicInfo,
             onSelectMode = { mode ->
                 viewModel.updateCameraConfig(cameraConfig.copy(audioCaptureMode = mode))
+            },
+            onSelectBoost = { boost ->
+                viewModel.updateCameraConfig(cameraConfig.copy(micBoostLevel = boost))
             },
             onLaunchVoiceRecorder = {
                 val launched = ExternalAudioHelper.launchDefaultVoiceRecorder(context)

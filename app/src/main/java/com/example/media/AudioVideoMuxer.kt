@@ -8,8 +8,11 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
@@ -42,6 +45,7 @@ class AudioVideoMuxer(private val context: Context) {
         audioUri: Uri,
         audioOffsetMs: Long,
         outputAspectRatio: AspectRatioPreset?,
+        audioGainMultiplier: Float = 1f,
         onProgress: (Int) -> Unit,
         onCompleted: (outputUri: Uri, displayName: String) -> Unit,
         onError: (String) -> Unit
@@ -98,8 +102,14 @@ class AudioVideoMuxer(private val context: Context) {
             .setEffects(Effects(emptyList(), videoEffects))
             .build()
 
+        val audioProcessors = mutableListOf<AudioProcessor>()
+        if (audioGainMultiplier > 1.05f) {
+            audioProcessors += StudioGainAudioProcessor(audioGainMultiplier)
+        }
+
         val editedAudio = EditedMediaItem.Builder(audioMediaItem)
             .setRemoveVideo(true)
+            .setEffects(Effects(audioProcessors, emptyList()))
             .build()
 
         val videoSequence = EditedMediaItemSequence.withVideoFrom(listOf(editedVideo))
@@ -197,5 +207,37 @@ class AudioVideoMuxer(private val context: Context) {
             resolver.update(uri, values, null, null)
         }
         return uri
+    }
+
+    /**
+     * Soft-limited digital gain boost for quiet external Voice Recorder tracks in Combine Studio.
+     */
+    private class StudioGainAudioProcessor(
+        private val gainMultiplier: Float
+    ) : BaseAudioProcessor() {
+
+        override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+                throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+            }
+            return inputAudioFormat
+        }
+
+        override fun queueInput(inputBuffer: java.nio.ByteBuffer) {
+            val remaining = inputBuffer.remaining()
+            if (remaining == 0) return
+            val outBuf = replaceOutputBuffer(remaining)
+            while (inputBuffer.hasRemaining()) {
+                val sample = inputBuffer.short / 32768f
+                val boosted = sample * gainMultiplier
+                val limited = if (kotlin.math.abs(boosted) > 0.65f) {
+                    (0.94f * kotlin.math.tanh((boosted / 0.94f).toDouble())).toFloat()
+                } else {
+                    boosted
+                }
+                outBuf.putShort((limited.coerceIn(-0.98f, 0.98f) * 32767f).toInt().toShort())
+            }
+            outBuf.flip()
+        }
     }
 }

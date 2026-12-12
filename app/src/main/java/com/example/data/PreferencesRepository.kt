@@ -13,6 +13,7 @@ import com.example.model.AudioCaptureMode
 import com.example.model.CinemaLut
 import com.example.model.DEFAULT_TELEPROMPTER_SCRIPT
 import com.example.model.FpsPreset
+import com.example.model.MicBoostLevel
 import com.example.model.RecordedClip
 import com.example.model.TeleprompterColor
 import com.example.model.TeleprompterConfig
@@ -56,6 +57,7 @@ class PreferencesRepository(private val context: Context) {
         val CAM_GRADE_INTENSITY = floatPreferencesKey("cam_grade_intensity")
         val CAM_FILM_POLISH = floatPreferencesKey("cam_film_polish")
         val CAM_AUDIO_MODE = stringPreferencesKey("cam_audio_mode")
+        val CAM_MIC_BOOST = stringPreferencesKey("cam_mic_boost")
 
         val RECORDED_CLIPS_JSON = stringPreferencesKey("recorded_clips_json")
     }
@@ -86,8 +88,8 @@ class PreferencesRepository(private val context: Context) {
     val savedCameraSettingsFlow: Flow<SavedCameraSettings> = context.cineToonDataStore.data.map { prefs ->
         SavedCameraSettings(
             lut = runCatching {
-                CinemaLut.valueOf(prefs[Keys.CAM_LUT] ?: CinemaLut.TEAL_ORANGE.name)
-            }.getOrDefault(CinemaLut.TEAL_ORANGE),
+                CinemaLut.valueOf(prefs[Keys.CAM_LUT] ?: CinemaLut.NATURAL_PRO.name)
+            }.getOrDefault(CinemaLut.NATURAL_PRO),
             aspectRatio = runCatching {
                 AspectRatioPreset.valueOf(prefs[Keys.CAM_ASPECT] ?: AspectRatioPreset.REELS_9_16.name)
             }.getOrDefault(AspectRatioPreset.REELS_9_16),
@@ -98,15 +100,18 @@ class PreferencesRepository(private val context: Context) {
                 FpsPreset.valueOf(prefs[Keys.CAM_FPS] ?: FpsPreset.STANDARD_30.name)
             }.getOrDefault(FpsPreset.STANDARD_30),
             smartHdr = prefs[Keys.CAM_SMART_HDR] ?: 0.85f,
-            lowLightMirrorGlow = prefs[Keys.CAM_MIRROR_GLOW] ?: 0.78f,
-            backgroundBlur = prefs[Keys.CAM_BLUR] ?: 0.60f,
-            cartoonAmount = prefs[Keys.CAM_CARTOON] ?: 0.25f,
+            lowLightMirrorGlow = prefs[Keys.CAM_MIRROR_GLOW] ?: 0.75f,
+            backgroundBlur = prefs[Keys.CAM_BLUR] ?: 0.55f,
+            cartoonAmount = prefs[Keys.CAM_CARTOON] ?: 0.10f,
             cartoonSubjectOnly = prefs[Keys.CAM_CARTOON_SUBJECT_ONLY] ?: true,
-            gradeIntensity = prefs[Keys.CAM_GRADE_INTENSITY] ?: 0.80f,
-            filmPolish = prefs[Keys.CAM_FILM_POLISH] ?: 0.35f,
+            gradeIntensity = prefs[Keys.CAM_GRADE_INTENSITY] ?: 0.72f,
+            filmPolish = prefs[Keys.CAM_FILM_POLISH] ?: 0.25f,
             audioCaptureMode = runCatching {
                 AudioCaptureMode.valueOf(prefs[Keys.CAM_AUDIO_MODE] ?: AudioCaptureMode.AUTO_STUDIO_MIC.name)
-            }.getOrDefault(AudioCaptureMode.AUTO_STUDIO_MIC)
+            }.getOrDefault(AudioCaptureMode.AUTO_STUDIO_MIC),
+            micBoostLevel = runCatching {
+                MicBoostLevel.valueOf(prefs[Keys.CAM_MIC_BOOST] ?: MicBoostLevel.PD100X_MAX.name)
+            }.getOrDefault(MicBoostLevel.PD100X_MAX)
         )
     }
 
@@ -147,6 +152,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.CAM_GRADE_INTENSITY] = settings.gradeIntensity
             prefs[Keys.CAM_FILM_POLISH] = settings.filmPolish
             prefs[Keys.CAM_AUDIO_MODE] = settings.audioCaptureMode.name
+            prefs[Keys.CAM_MIC_BOOST] = settings.micBoostLevel.name
         }
     }
 
@@ -183,5 +189,6 @@ data class SavedCameraSettings(
     val cartoonSubjectOnly: Boolean,
     val gradeIntensity: Float,
     val filmPolish: Float,
-    val audioCaptureMode: AudioCaptureMode
+    val audioCaptureMode: AudioCaptureMode,
+    val micBoostLevel: MicBoostLevel
 )

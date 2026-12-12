@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.PreferencesRepository
 import com.example.data.SavedCameraSettings
+import com.example.media.ActiveMicInfo
 import com.example.media.AudioVideoMuxer
 import com.example.media.ExternalAudioHelper
 import com.example.media.StudioAudioRecorder
@@ -36,6 +37,9 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
 
     private val _teleprompterConfig = MutableStateFlow(TeleprompterConfig())
     val teleprompterConfig: StateFlow<TeleprompterConfig> = _teleprompterConfig.asStateFlow()
+
+    val activeMicInfo: StateFlow<ActiveMicInfo> = studioAudioRecorder.activeMicInfo
+    val micLevel: StateFlow<Float> = studioAudioRecorder.micLevel
 
     val recordedClips: StateFlow<List<RecordedClip>> = prefsRepo.recordedClipsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -74,6 +78,9 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
     private val _outputAspectRatio = MutableStateFlow<AspectRatioPreset?>(null)
     val outputAspectRatio: StateFlow<AspectRatioPreset?> = _outputAspectRatio.asStateFlow()
 
+    private val _boostExternalAudio = MutableStateFlow(true)
+    val boostExternalAudio: StateFlow<Boolean> = _boostExternalAudio.asStateFlow()
+
     private val _muxState = MutableStateFlow<MuxUiState>(MuxUiState.Idle)
     val muxState: StateFlow<MuxUiState> = _muxState.asStateFlow()
 
@@ -96,7 +103,8 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
                     cartoonSubjectOnly = savedCam.cartoonSubjectOnly,
                     gradeIntensity = savedCam.gradeIntensity,
                     filmPolish = savedCam.filmPolish,
-                    audioCaptureMode = savedCam.audioCaptureMode
+                    audioCaptureMode = savedCam.audioCaptureMode,
+                    micBoostLevel = savedCam.micBoostLevel
                 )
             }
         }
@@ -118,7 +126,8 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
                     cartoonSubjectOnly = newConfig.cartoonSubjectOnly,
                     gradeIntensity = newConfig.gradeIntensity,
                     filmPolish = newConfig.filmPolish,
-                    audioCaptureMode = newConfig.audioCaptureMode
+                    audioCaptureMode = newConfig.audioCaptureMode,
+                    micBoostLevel = newConfig.micBoostLevel
                 )
             )
         }
@@ -139,9 +148,10 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
         _isRecording.value = true
         _recordingDurationMs.value = 0L
         pendingStudioAudioUri = null
-        val useAutoMic = _cameraConfig.value.audioCaptureMode == AudioCaptureMode.AUTO_STUDIO_MIC && canCaptureStudioMic
+        val cfg = _cameraConfig.value
+        val useAutoMic = cfg.audioCaptureMode == AudioCaptureMode.AUTO_STUDIO_MIC && canCaptureStudioMic
         isStudioAudioActiveForCurrentTake = if (useAutoMic) {
-            studioAudioRecorder.start()
+            studioAudioRecorder.start(cfg.micBoostLevel)
         } else {
             false
         }
@@ -267,6 +277,14 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
         _outputAspectRatio.value = aspectRatio
     }
 
+    fun setBoostExternalAudio(boost: Boolean) {
+        _boostExternalAudio.value = boost
+    }
+
+    fun refreshMicInfo() {
+        studioAudioRecorder.refreshMicInfo()
+    }
+
     fun startCombine() {
         val vUri = _selectedVideoUri.value ?: return
         val aUri = _selectedAudioUri.value ?: return
@@ -277,6 +295,7 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
             audioUri = aUri,
             audioOffsetMs = _audioOffsetMs.value,
             outputAspectRatio = _outputAspectRatio.value,
+            audioGainMultiplier = if (_boostExternalAudio.value) 2.5f else 1f,
             onProgress = { pct ->
                 _muxState.value = MuxUiState.Processing(pct, "Rendering Hollywood MP4 ($pct%)")
             },
@@ -312,7 +331,7 @@ class CineToonViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
-        studioAudioRecorder.stopAndDelete()
+        studioAudioRecorder.release()
         muxer.cancel()
     }
 }

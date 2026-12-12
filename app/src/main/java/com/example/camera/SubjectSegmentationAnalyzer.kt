@@ -17,7 +17,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * confidence mask to the OpenGL shader without blocking camera frames.
  */
 class SubjectSegmentationAnalyzer(
-    private val onMaskReady: (width: Int, height: Int, maskBytes: ByteBuffer, hasSubject: Boolean) -> Unit
+    private val onMaskReady: (
+        width: Int,
+        height: Int,
+        maskBytes: ByteBuffer,
+        hasSubject: Boolean,
+        rotationDegrees: Int
+    ) -> Unit
 ) : ImageAnalysis.Analyzer {
 
     private val segmenter: Segmenter = Segmentation.getClient(
@@ -37,7 +43,8 @@ class SubjectSegmentationAnalyzer(
             return
         }
 
-        val inputImage = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+        val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+        val inputImage = InputImage.fromMediaImage(mediaImage, rotationDegrees)
         segmenter.process(inputImage)
             .addOnSuccessListener { mask ->
                 val width = mask.width
@@ -65,7 +72,7 @@ class SubjectSegmentationAnalyzer(
                 outBuf.flip()
                 val meanConf = if (total > 0) sum / total else 0f
                 val hasSubject = maxConf > 0.55f && meanConf in 0.02f..0.95f
-                onMaskReady(width, height, outBuf, hasSubject)
+                onMaskReady(width, height, outBuf, hasSubject, rotationDegrees)
             }
             .addOnFailureListener { e ->
                 Log.w(TAG, "Segmentation failed", e)

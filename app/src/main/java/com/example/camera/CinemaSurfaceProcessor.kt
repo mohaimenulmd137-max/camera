@@ -9,6 +9,7 @@ import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -44,8 +45,10 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
     private var oesTexId: Int = 0
     private var inputSurfaceTexture: SurfaceTexture? = null
     private var inputSurface: Surface? = null
-    private val inputTransform = FloatArray(16)
-    private val outputTransform = FloatArray(16)
+    private val inputTransform = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+    private val invInputTransform = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+    private val outputTransform = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+    private val sensorToMaskMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
 
     private val shaderProgram = CinemaShaderProgram()
     private val outputSurfaces = LinkedHashMap<SurfaceOutput, OutputTarget>()
@@ -54,6 +57,7 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
     private var pendingMaskHeight = 0
     private var pendingMaskBytes: ByteArray? = null
     private var pendingHasSubject = false
+    private var pendingMaskRotationDeg = 90
     private val maskLock = Any()
 
     private val startTimeNanos = System.nanoTime()
@@ -74,7 +78,13 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         effectConfigRef.set(config)
     }
 
-    fun updateSubjectMask(width: Int, height: Int, maskBuffer: ByteBuffer, hasSubject: Boolean) {
+    fun updateSubjectMask(
+        width: Int,
+        height: Int,
+        maskBuffer: ByteBuffer,
+        hasSubject: Boolean,
+        rotationDegrees: Int
+    ) {
         val bytes = ByteArray(maskBuffer.remaining())
         maskBuffer.get(bytes)
         synchronized(maskLock) {
@@ -82,6 +92,7 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
             pendingMaskHeight = height
             pendingMaskBytes = bytes
             pendingHasSubject = hasSubject
+            pendingMaskRotationDeg = rotationDegrees
         }
     }
 
@@ -173,6 +184,9 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         try {
             surfaceTexture.updateTexImage()
             surfaceTexture.getTransformMatrix(inputTransform)
+            if (!Matrix.invertM(invInputTransform, 0, inputTransform, 0)) {
+                Matrix.setIdentityM(invInputTransform, 0)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "updateTexImage skipped", e)
             return
@@ -184,16 +198,19 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         var maskH = 0
         var maskData: ByteArray? = null
         var hasSubject = false
+        var maskRotDeg = 90
         synchronized(maskLock) {
             maskW = pendingMaskWidth
             maskH = pendingMaskHeight
             maskData = pendingMaskBytes
             hasSubject = pendingHasSubject
+            maskRotDeg = pendingMaskRotationDeg
             pendingMaskBytes = null
         }
         if (maskData != null && maskW > 0 && maskH > 0) {
             shaderProgram.uploadMask(maskW, maskH, ByteBuffer.wrap(maskData))
         }
+        buildSensorToMaskMatrix(maskRotDeg, sensorToMaskMatrix)
 
         val cfg = effectConfigRef.get()
         val timeSec = (System.nanoTime() - startTimeNanos) / 1_000_000_000f
@@ -204,6 +221,8 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
             shaderProgram.draw(
                 oesTexId = oesTexId,
                 texMatrix = outputTransform,
+                invInputMatrix = invInputTransform,
+                sensorToMaskMatrix = sensorToMaskMatrix,
                 viewportWidth = target.width,
                 viewportHeight = target.height,
                 lutPreset = cfg.lut.id,
@@ -215,11 +234,46 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 cartoonSubjectOnly = cfg.cartoonSubjectOnly,
                 filmPolish = cfg.filmPolish,
                 hasSubjectMask = hasSubject,
-                mirrorMaskX = cfg.isFrontCamera,
                 timeSec = timeSec
             )
             EGLExt.eglPresentationTimeANDROID(eglDisplay, target.eglSurface, timestampNs)
             EGL14.eglSwapBuffers(eglDisplay, target.eglSurface)
+        }
+    }
+
+    /**
+     * Converts GL sensor UV (bottom-left origin) to ML Kit upright mask UV (top-left origin)
+     * according to ImageProxy.imageInfo.rotationDegrees (0, 90, 180, 270).
+     */
+    private fun buildSensorToMaskMatrix(rotationDegrees: Int, out: FloatArray) {
+        for (i in out.indices) out[i] = 0f
+        out[10] = 1f
+        out[15] = 1f
+        when (((rotationDegrees % 360) + 360) % 360) {
+            90 -> {
+                // u' = gy, v' = gx
+                out[1] = 1f
+                out[4] = 1f
+            }
+            180 -> {
+                // u' = 1 - gx, v' = gy
+                out[0] = -1f
+                out[12] = 1f
+                out[5] = 1f
+            }
+            270 -> {
+                // u' = 1 - gy, v' = 1 - gx
+                out[4] = -1f
+                out[12] = 1f
+                out[1] = -1f
+                out[13] = 1f
+            }
+            else -> {
+                // 0 deg: u' = gx, v' = 1 - gy
+                out[0] = 1f
+                out[5] = -1f
+                out[13] = 1f
+            }
         }
     }
 

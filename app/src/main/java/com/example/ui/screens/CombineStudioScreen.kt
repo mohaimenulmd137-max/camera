@@ -51,6 +51,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -114,6 +116,7 @@ fun CombineStudioScreen(
     val selectedAudioName by viewModel.selectedAudioName.collectAsStateWithLifecycle()
     val audioOffsetMs by viewModel.audioOffsetMs.collectAsStateWithLifecycle()
     val outputAspectRatio by viewModel.outputAspectRatio.collectAsStateWithLifecycle()
+    val boostExternalAudio by viewModel.boostExternalAudio.collectAsStateWithLifecycle()
     val muxState by viewModel.muxState.collectAsStateWithLifecycle()
 
     val pickVideoLauncher = rememberLauncherForActivityResult(
@@ -485,6 +488,36 @@ fun CombineStudioScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // 3.5) Studio Voice Loudness Boost
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = CinemaSlate,
+                border = androidx.compose.foundation.BorderStroke(1.dp, CinemaBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Boost Quiet Voice (+8dB Limiter)", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Raises quiet external mic / PD100X voice tracks without clipping",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = boostExternalAudio,
+                        onCheckedChange = viewModel::setBoostExternalAudio,
+                        colors = SwitchDefaults.colors(checkedThumbColor = CinemaObsidian, checkedTrackColor = AmberGold)
+                    )
                 }
             }
 

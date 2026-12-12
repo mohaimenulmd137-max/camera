@@ -8,8 +8,11 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 
 /**
- * OpenGL ES 2.0 real-time Cinema + iPhone Smart HDR + Low-Light Mirror Glow +
- * Subject Bokeh Blur + Subtle Cartoon Stylizer shader.
+ * OpenGL ES 2.0 real-time Cinema Pro Engine:
+ * - True-to-life ARRI / Sony FX style dehazed contrast & deep blacks
+ * - Edge-preserving bilateral denoise + optical micro-clarity sharpness (for 5MP+ sensors)
+ * - Skin-preserving Smart HDR highlight protection & dark-subject radiance
+ * - Sensor-aligned ML Kit subject segmentation + creamy 12-tap DSLR bokeh
  */
 class CinemaShaderProgram {
 
@@ -19,6 +22,8 @@ class CinemaShaderProgram {
     private var aPositionLoc = -1
     private var aTexCoordLoc = -1
     private var uTexMatrixLoc = -1
+    private var uInvInputMatrixLoc = -1
+    private var uSensorToMaskMatrixLoc = -1
     private var uTexelSizeLoc = -1
     private var uCamTexLoc = -1
     private var uMaskTexLoc = -1
@@ -32,7 +37,6 @@ class CinemaShaderProgram {
     private var uCartoonSubjectOnlyLoc = -1
     private var uFilmPolishLoc = -1
     private var uHasSubjectLoc = -1
-    private var uMirrorMaskXLoc = -1
     private var uTimeLoc = -1
 
     private var fbAPositionLoc = -1
@@ -75,6 +79,8 @@ class CinemaShaderProgram {
             aPositionLoc = GLES20.glGetAttribLocation(programId, "aPosition")
             aTexCoordLoc = GLES20.glGetAttribLocation(programId, "aTexCoord")
             uTexMatrixLoc = GLES20.glGetUniformLocation(programId, "uTexMatrix")
+            uInvInputMatrixLoc = GLES20.glGetUniformLocation(programId, "uInvInputMatrix")
+            uSensorToMaskMatrixLoc = GLES20.glGetUniformLocation(programId, "uSensorToMaskMatrix")
             uTexelSizeLoc = GLES20.glGetUniformLocation(programId, "uTexelSize")
             uCamTexLoc = GLES20.glGetUniformLocation(programId, "uCamTex")
             uMaskTexLoc = GLES20.glGetUniformLocation(programId, "uMaskTex")
@@ -88,7 +94,6 @@ class CinemaShaderProgram {
             uCartoonSubjectOnlyLoc = GLES20.glGetUniformLocation(programId, "uCartoonSubjectOnly")
             uFilmPolishLoc = GLES20.glGetUniformLocation(programId, "uFilmPolish")
             uHasSubjectLoc = GLES20.glGetUniformLocation(programId, "uHasSubject")
-            uMirrorMaskXLoc = GLES20.glGetUniformLocation(programId, "uMirrorMaskX")
             uTimeLoc = GLES20.glGetUniformLocation(programId, "uTime")
         }
 
@@ -133,6 +138,8 @@ class CinemaShaderProgram {
     fun draw(
         oesTexId: Int,
         texMatrix: FloatArray,
+        invInputMatrix: FloatArray,
+        sensorToMaskMatrix: FloatArray,
         viewportWidth: Int,
         viewportHeight: Int,
         lutPreset: Int,
@@ -144,7 +151,6 @@ class CinemaShaderProgram {
         cartoonSubjectOnly: Boolean,
         filmPolish: Float,
         hasSubjectMask: Boolean,
-        mirrorMaskX: Boolean,
         timeSec: Float
     ) {
         GLES20.glViewport(0, 0, viewportWidth, viewportHeight)
@@ -163,6 +169,8 @@ class CinemaShaderProgram {
             GLES20.glUniform1i(uMaskTexLoc, 1)
 
             GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
+            GLES20.glUniformMatrix4fv(uInvInputMatrixLoc, 1, false, invInputMatrix, 0)
+            GLES20.glUniformMatrix4fv(uSensorToMaskMatrixLoc, 1, false, sensorToMaskMatrix, 0)
             GLES20.glUniform2f(
                 uTexelSizeLoc,
                 1f / viewportWidth.coerceAtLeast(1),
@@ -177,7 +185,6 @@ class CinemaShaderProgram {
             GLES20.glUniform1f(uCartoonSubjectOnlyLoc, if (cartoonSubjectOnly) 1f else 0f)
             GLES20.glUniform1f(uFilmPolishLoc, filmPolish)
             GLES20.glUniform1f(uHasSubjectLoc, if (hasSubjectMask) 1f else 0f)
-            GLES20.glUniform1f(uMirrorMaskXLoc, if (mirrorMaskX) 1f else 0f)
             GLES20.glUniform1f(uTimeLoc, timeSec)
 
             drawQuad(aPositionLoc, aTexCoordLoc)
@@ -288,15 +295,19 @@ class CinemaShaderProgram {
             attribute vec4 aPosition;
             attribute vec4 aTexCoord;
             uniform mat4 uTexMatrix;
+            uniform mat4 uInvInputMatrix;
+            uniform mat4 uSensorToMaskMatrix;
             uniform vec2 uTexelSize;
             varying vec2 vTexCoord;
-            varying vec2 vScreenUv;
+            varying vec2 vMaskUv;
             varying vec2 vCamStepX;
             varying vec2 vCamStepY;
             void main() {
                 gl_Position = aPosition;
-                vScreenUv = aTexCoord.xy;
-                vTexCoord = (uTexMatrix * aTexCoord).xy;
+                vec4 oesCoord = uTexMatrix * aTexCoord;
+                vTexCoord = oesCoord.xy;
+                vec2 glSensorUv = (uInvInputMatrix * oesCoord).xy;
+                vMaskUv = (uSensorToMaskMatrix * vec4(glSensorUv, 0.0, 1.0)).xy;
                 vCamStepX = (uTexMatrix * vec4(uTexelSize.x, 0.0, 0.0, 0.0)).xy;
                 vCamStepY = (uTexMatrix * vec4(0.0, uTexelSize.y, 0.0, 0.0)).xy;
             }
@@ -322,11 +333,10 @@ class CinemaShaderProgram {
             uniform float uCartoonSubjectOnly;
             uniform float uFilmPolish;
             uniform float uHasSubject;
-            uniform float uMirrorMaskX;
             uniform float uTime;
 
             varying vec2 vTexCoord;
-            varying vec2 vScreenUv;
+            varying vec2 vMaskUv;
             varying vec2 vCamStepX;
             varying vec2 vCamStepY;
 
@@ -338,55 +348,81 @@ class CinemaShaderProgram {
                 return clamp(vTexCoord + vCamStepX * dx + vCamStepY * dy, vec2(0.001), vec2(0.999));
             }
 
-            // ACES-inspired filmic highlight compression: protects bright sunlight & skin highlights from blowing out
+            // Detects warm skin hues so color grades never tint faces cyan/green
+            float skinMask(vec3 c) {
+                float rg = c.r - c.g;
+                float rb = c.r - c.b;
+                return smoothstep(0.02, 0.18, rg) * smoothstep(0.04, 0.24, rb);
+            }
+
+            // Removes flat milky sensor haze while keeping crisp black depth
+            vec3 cinemaDehaze(vec3 col, float amount) {
+                float lum = luma(col);
+                // Anchor deep shadows near zero so black stays rich & expensive
+                float blackAnchor = smoothstep(0.0, 0.12, lum);
+                vec3 dehazed = max(col - vec3(0.024 * amount * (1.0 - blackAnchor)), vec3(0.0));
+                dehazed /= max(1.0 - 0.024 * amount, 0.85);
+                return clamp(dehazed, 0.0, 1.0);
+            }
+
+            // ACES-inspired filmic highlight protection + rich 3D contrast (no milky shadow wash!)
             vec3 smartHdrToneMap(vec3 col, float strength) {
                 if (strength <= 0.01) return col;
                 float lum = luma(col);
-                // Compress highlights softly above 0.58 while preserving midtones
-                float shoulder = smoothstep(0.50, 1.0, lum);
-                vec3 compressed = col / (vec3(1.0) + max(col - vec3(0.55), vec3(0.0)) * (0.95 * strength));
-                // Lift deep crushed shadows slightly for wide dynamic range
-                float shadowLift = (1.0 - smoothstep(0.0, 0.35, lum)) * (0.14 * strength);
-                vec3 hdr = mix(col, compressed, shoulder * 0.85) + vec3(shadowLift * 0.85, shadowLift * 0.88, shadowLift * 0.92);
-                // Micro-contrast restoration so HDR never looks flat
+                // Smooth highlight shoulder roll-off protects bright sunlight & forehead shine
+                float shoulder = smoothstep(0.55, 1.0, lum);
+                vec3 compressed = col / (vec3(1.0) + max(col - vec3(0.60), vec3(0.0)) * (0.95 * strength));
+                vec3 hdr = mix(col, compressed, shoulder * 0.85);
+                // Filmic S-curve contrast for expensive cinema depth
                 vec3 sCurve = hdr * hdr * (3.0 - 2.0 * hdr);
-                hdr = mix(hdr, sCurve, 0.22 * strength);
+                hdr = mix(hdr, sCurve, 0.24 * strength);
+                // Gentle vibrance boost without oversaturating already-rich colors
+                float hLum = luma(hdr);
+                float sat = max(max(hdr.r, hdr.g), hdr.b) - min(min(hdr.r, hdr.g), hdr.b);
+                float vib = 1.0 + (0.18 * strength) * (1.0 - sat);
+                hdr = mix(vec3(hLum), hdr, vib);
                 return clamp(hdr, 0.0, 1.0);
             }
 
             vec3 applyColorGrade(vec3 col, int preset) {
-                vec3 film = col * col * (3.0 - 2.0 * col);
-                col = mix(col, film, 0.28);
+                float lum = luma(col);
+                float isSkin = skinMask(col);
 
-                if (preset == 1) {
-                    // Blockbuster Teal & Orange (shadow-safe so faces never darken)
-                    float lum = luma(col);
-                    vec3 shadows = vec3(0.02, 0.11, 0.15);
-                    vec3 highlights = vec3(1.05, 0.90, 0.74);
-                    col = mix(col + shadows * (1.0 - lum) * 0.38, col * highlights, smoothstep(0.32, 0.88, lum));
-                    col = mix(vec3(lum), col, 1.14);
+                if (preset == 0) {
+                    // ARRI Cinema True: deep clean blacks, pure neutral whites, warm radiant skin
+                    vec3 sCurve = col * col * (3.0 - 2.0 * col);
+                    col = mix(col, sCurve, 0.26);
+                    // Subtle warm skin brilliance without shifting white walls
+                    col += vec3(0.028, 0.012, -0.006) * isSkin * smoothstep(0.15, 0.85, lum);
+                    float cLum = luma(col);
+                    col = mix(vec3(cLum), col, 1.12);
+                } else if (preset == 1) {
+                    // Blockbuster Teal & Orange (skin-protected & deep-shadow clean)
+                    vec3 deepTeal = vec3(0.0, 0.055, 0.075);
+                    float shadowZone = (1.0 - smoothstep(0.06, 0.34, lum)) * (1.0 - isSkin * 0.85);
+                    col += deepTeal * shadowZone;
+                    vec3 warmHi = col * vec3(1.06, 1.00, 0.90);
+                    col = mix(col, warmHi, smoothstep(0.38, 0.92, lum));
+                    col = mix(vec3(lum), col, 1.16);
                 } else if (preset == 2) {
-                    // Kodak 2383 Cinema
-                    float lum = luma(col);
-                    col = pow(max(col, vec3(0.001)), vec3(1.02, 1.0, 0.97));
-                    col.r += 0.03 * smoothstep(0.3, 0.9, lum);
-                    col.b += 0.02 * (1.0 - smoothstep(0.0, 0.5, lum));
-                    col = mix(vec3(lum), col, 1.12);
+                    // Kodak 2383 Film Print
+                    col = pow(max(col, vec3(0.001)), vec3(1.03, 1.01, 0.98));
+                    col.r += 0.03 * smoothstep(0.32, 0.92, lum);
+                    col.b += 0.016 * (1.0 - smoothstep(0.05, 0.45, lum)) * (1.0 - isSkin * 0.7);
+                    col = mix(vec3(lum), col, 1.15);
                 } else if (preset == 3) {
                     // Golden Hour Anamorphic
-                    col *= vec3(1.07, 1.01, 0.89);
-                    col += vec3(0.035, 0.018, 0.0) * smoothstep(0.4, 1.0, luma(col));
+                    col *= vec3(1.06, 1.01, 0.92);
+                    col += vec3(0.032, 0.018, 0.0) * smoothstep(0.4, 1.0, lum);
                 } else if (preset == 4) {
                     // Moody Neo-Noir
-                    float lum = luma(col);
                     vec3 noir = vec3(lum);
                     noir = noir * noir * (3.0 - 2.0 * noir);
-                    col = mix(noir * vec3(0.93, 0.98, 1.05), col, 0.28);
+                    col = mix(noir * vec3(0.95, 0.99, 1.04), col, 0.25);
                 } else if (preset == 5) {
                     // Toon Cinema Vivid
-                    float lum = luma(col);
-                    col = mix(vec3(lum), col, 1.35);
-                    col = pow(max(col, vec3(0.001)), vec3(0.92));
+                    col = mix(vec3(lum), col, 1.32);
+                    col = pow(max(col, vec3(0.001)), vec3(0.94));
                 }
                 return clamp(col, 0.0, 1.0);
             }
@@ -394,109 +430,125 @@ class CinemaShaderProgram {
             void main() {
                 vec3 baseColor = texture2D(uCamTex, vTexCoord).rgb;
 
-                vec2 maskUv = vec2(mix(vScreenUv.x, 1.0 - vScreenUv.x, uMirrorMaskX), 1.0 - vScreenUv.y);
-                float rawMask = texture2D(uMaskTex, maskUv).r;
-                float subjectMask = smoothstep(0.28, 0.72, rawMask);
+                // Pixel-exact upright mask coordinate (works identically on Preview & VideoCapture!)
+                vec2 clampedMaskUv = clamp(vMaskUv, vec2(0.001), vec2(0.999));
+                float rawMask = texture2D(uMaskTex, clampedMaskUv).r;
+                float subjectMask = smoothstep(0.26, 0.72, rawMask);
 
-                float distCenter = length((vScreenUv - vec2(0.5, 0.5)) * vec2(1.0, 0.82));
-                float radialSubject = 1.0 - smoothstep(0.22, 0.62, distCenter);
+                float distCenter = length((clampedMaskUv - vec2(0.5, 0.46)) * vec2(1.05, 0.78));
+                float radialSubject = 1.0 - smoothstep(0.24, 0.62, distCenter);
                 float effectiveSubject = mix(radialSubject, subjectMask, uHasSubject);
 
-                // 0) Low-Light Mirror-Clear Subject Denoise & Relighting (makes even 5MP dark shots clean & luminous)
-                vec3 workingColor = baseColor;
-                vec3 n = texture2D(uCamTex, camOffset(0.0, 1.5)).rgb;
-                vec3 s = texture2D(uCamTex, camOffset(0.0, -1.5)).rgb;
-                vec3 e = texture2D(uCamTex, camOffset(1.5, 0.0)).rgb;
-                vec3 w = texture2D(uCamTex, camOffset(-1.5, 0.0)).rgb;
+                // 0) Optical Sensor Denoise + Dehaze + Tack-Sharp Cinema Lens Clarity
+                vec3 n = texture2D(uCamTex, camOffset(0.0, 1.35)).rgb;
+                vec3 s = texture2D(uCamTex, camOffset(0.0, -1.35)).rgb;
+                vec3 e = texture2D(uCamTex, camOffset(1.35, 0.0)).rgb;
+                vec3 w = texture2D(uCamTex, camOffset(-1.35, 0.0)).rgb;
 
+                vec3 workingColor = baseColor;
                 if (uLowLightGlow > 0.02) {
-                    // Edge-preserving bilateral skin polish (removes noisy grain while keeping eyes/hair sharp)
-                    float wn = exp(-dot(n - baseColor, n - baseColor) * 18.0);
-                    float ws = exp(-dot(s - baseColor, s - baseColor) * 18.0);
-                    float we = exp(-dot(e - baseColor, e - baseColor) * 18.0);
-                    float ww = exp(-dot(w - baseColor, w - baseColor) * 18.0);
+                    // Edge-preserving bilateral denoise clears cheap sensor grain while keeping eyes & hair sharp
+                    float wn = exp(-dot(n - baseColor, n - baseColor) * 26.0);
+                    float ws = exp(-dot(s - baseColor, s - baseColor) * 26.0);
+                    float we = exp(-dot(e - baseColor, e - baseColor) * 26.0);
+                    float ww = exp(-dot(w - baseColor, w - baseColor) * 26.0);
                     float wSum = 1.0 + wn + ws + we + ww;
                     vec3 denoised = (baseColor + n * wn + s * ws + e * we + w * ww) / wSum;
-                    workingColor = mix(baseColor, denoised, clamp(uLowLightGlow * 0.85, 0.0, 0.90));
+                    workingColor = mix(baseColor, denoised, clamp(uLowLightGlow * 0.78, 0.0, 0.85));
+                }
 
-                    // Subject-targeted low-light shadow lift + mirror-clear skin glow
+                // Clear milky sensor fog first so whites are pure and blacks have rich depth
+                workingColor = cinemaDehaze(workingColor, 0.75 + 0.25 * uSmartHdr);
+
+                if (uLowLightGlow > 0.02) {
                     float baseLum = luma(workingColor);
-                    float darkFactor = 1.0 - smoothstep(0.12, 0.68, baseLum);
-                    float subjWeight = mix(0.30, 1.0, effectiveSubject);
-                    // Lift dark faces cleanly without greying out pure black
-                    vec3 relit = pow(max(workingColor, vec3(0.002)), vec3(mix(1.0, 0.68, uLowLightGlow * darkFactor * subjWeight)));
-                    // Gentle warm studio key-light & clarity pop on subject
-                    relit += workingColor * (0.16 * uLowLightGlow * subjWeight * darkFactor);
-                    vec3 detail = baseColor - (n + s + e + w) * 0.25;
-                    relit += detail * (0.28 * uLowLightGlow * subjWeight);
-                    // Slight healthy skin vibrance boost
+                    // Only lift genuinely dark shadow areas (0.04..0.44), never wash out bright rooms!
+                    float darkFactor = (1.0 - smoothstep(0.06, 0.46, baseLum)) * smoothstep(0.01, 0.06, baseLum);
+                    float subjWeight = mix(0.22, 1.0, effectiveSubject);
+
+                    vec3 relit = pow(max(workingColor, vec3(0.002)), vec3(mix(1.0, 0.76, uLowLightGlow * darkFactor * subjWeight)));
+                    // Studio key-light skin glow on subject
+                    float skin = skinMask(relit);
+                    relit += relit * vec3(1.04, 1.01, 0.96) * (0.10 * uLowLightGlow * subjWeight * (0.4 + 0.6 * skin));
+
+                    // Cinema Prime Lens Micro-Clarity (unsharp detail on eyes, hair, and textures)
+                    vec3 blurAvg = (n + s + e + w) * 0.25;
+                    vec3 highFreq = baseColor - blurAvg;
+                    float clarityGain = (0.36 + 0.34 * subjWeight) * (0.45 + 0.55 * uLowLightGlow);
+                    relit += highFreq * clarityGain;
+
+                    // Natural healthy skin & color brilliance
                     float rLum = luma(relit);
                     relit = mix(vec3(rLum), relit, 1.0 + 0.14 * uLowLightGlow * subjWeight);
                     workingColor = clamp(relit, 0.0, 1.0);
                 }
 
-                // 1) iPhone Smart HDR (protects highlights in bright sunlight & balances shadows)
+                // 1) Smart HDR Highlight Protection & Filmic 3D Contrast
                 workingColor = smartHdrToneMap(workingColor, uSmartHdr);
 
-                // 2) Subject-Preserving Creamy Bokeh Background Blur
+                // 2) Subject-Preserving Creamy DSLR Circular Bokeh
                 float blurWeight = (1.0 - effectiveSubject) * uBgBlur;
                 if (blurWeight > 0.02) {
-                    float r = 4.0 + blurWeight * 16.0;
-                    vec3 acc = workingColor;
+                    float r = 3.5 + blurWeight * 15.5;
+                    vec3 acc = workingColor * 1.5;
                     acc += texture2D(uCamTex, camOffset( r,  0.0)).rgb;
                     acc += texture2D(uCamTex, camOffset(-r,  0.0)).rgb;
                     acc += texture2D(uCamTex, camOffset(0.0,  r)).rgb;
                     acc += texture2D(uCamTex, camOffset(0.0, -r)).rgb;
-                    acc += texture2D(uCamTex, camOffset( 0.7 * r,  0.7 * r)).rgb;
-                    acc += texture2D(uCamTex, camOffset(-0.7 * r,  0.7 * r)).rgb;
-                    acc += texture2D(uCamTex, camOffset( 0.7 * r, -0.7 * r)).rgb;
-                    acc += texture2D(uCamTex, camOffset(-0.7 * r, -0.7 * r)).rgb;
-                    vec3 blurred = smartHdrToneMap(acc / 9.0, uSmartHdr * 0.7);
+                    acc += texture2D(uCamTex, camOffset( 0.707 * r,  0.707 * r)).rgb;
+                    acc += texture2D(uCamTex, camOffset(-0.707 * r,  0.707 * r)).rgb;
+                    acc += texture2D(uCamTex, camOffset( 0.707 * r, -0.707 * r)).rgb;
+                    acc += texture2D(uCamTex, camOffset(-0.707 * r, -0.707 * r)).rgb;
+                    acc += texture2D(uCamTex, camOffset( 0.45 * r,  0.22 * r)).rgb;
+                    acc += texture2D(uCamTex, camOffset(-0.45 * r, -0.22 * r)).rgb;
+                    acc += texture2D(uCamTex, camOffset(-0.22 * r,  0.45 * r)).rgb;
+                    acc += texture2D(uCamTex, camOffset( 0.22 * r, -0.45 * r)).rgb;
+                    vec3 blurred = smartHdrToneMap(cinemaDehaze(acc / 13.5, 0.7), uSmartHdr * 0.75);
                     workingColor = mix(workingColor, blurred, clamp(blurWeight * 1.15, 0.0, 1.0));
                 }
 
-                // 3) Subtle Cartoon / Cel-Shaded Subject Stylization
+                // 3) Subtle Cartoon / Cel-Shaded Subject Stylization (preserves facial sharpness at low values)
                 if (uCartoonAmount > 0.02) {
-                    float stepPx = 1.3 + uCartoonAmount * 1.4;
+                    float stepPx = 1.2 + uCartoonAmount * 1.3;
                     vec3 cn = texture2D(uCamTex, camOffset(0.0, stepPx)).rgb;
                     vec3 cs = texture2D(uCamTex, camOffset(0.0, -stepPx)).rgb;
                     vec3 ce = texture2D(uCamTex, camOffset(stepPx, 0.0)).rgb;
                     vec3 cw = texture2D(uCamTex, camOffset(-stepPx, 0.0)).rgb;
 
-                    vec3 smoothCol = (workingColor * 2.0 + cn + cs + ce + cw) / 6.0;
+                    vec3 smoothCol = (workingColor * 2.5 + cn + cs + ce + cw) / 6.5;
                     float lum = luma(smoothCol);
-                    float levels = mix(10.0, 5.5, uCartoonAmount);
+                    float levels = mix(12.0, 5.5, uCartoonAmount);
                     float quantLum = floor(lum * levels + 0.5) / levels;
                     vec3 celColor = smoothCol * (quantLum / max(lum, 0.03));
-                    celColor = mix(smoothCol, celColor, 0.38 * uCartoonAmount);
+                    celColor = mix(smoothCol, celColor, 0.36 * uCartoonAmount);
 
                     float celLum = luma(celColor);
-                    celColor = mix(vec3(celLum), celColor, 1.0 + 0.32 * uCartoonAmount);
+                    celColor = mix(vec3(celLum), celColor, 1.0 + 0.28 * uCartoonAmount);
 
                     float gx = luma(ce) - luma(cw);
                     float gy = luma(cn) - luma(cs);
                     float edgeMag = sqrt(gx * gx + gy * gy);
-                    float outline = smoothstep(0.12, 0.30, edgeMag) * (0.48 * uCartoonAmount);
-                    celColor *= (1.0 - outline * 0.65);
+                    float outline = smoothstep(0.14, 0.32, edgeMag) * (0.45 * uCartoonAmount);
+                    celColor *= (1.0 - outline * 0.62);
 
                     float styleMask = mix(1.0, max(effectiveSubject, 0.12), uCartoonSubjectOnly);
-                    workingColor = mix(workingColor, clamp(celColor, 0.0, 1.0), styleMask * clamp(uCartoonAmount * 1.1, 0.0, 1.0));
+                    workingColor = mix(workingColor, clamp(celColor, 0.0, 1.0), styleMask * clamp(uCartoonAmount, 0.0, 1.0));
                 }
 
                 // 4) Hollywood LUT Color Grading
                 vec3 graded = applyColorGrade(workingColor, uLutPreset);
                 workingColor = mix(workingColor, graded, uGradeIntensity);
 
-                // 5) Film Polish: subtle highlight halation/bloom, gentle vignette & fine grain
+                // 5) Subtle Film Halation & Gentle Vignette (aligned upright via clampedMaskUv)
                 if (uFilmPolish > 0.02) {
-                    float vig = smoothstep(1.0, 0.32, length(vScreenUv - vec2(0.5)));
-                    workingColor *= mix(1.0, 0.78 + 0.22 * vig, uFilmPolish);
+                    float vig = smoothstep(1.05, 0.36, length(clampedMaskUv - vec2(0.5)));
+                    workingColor *= mix(1.0, 0.84 + 0.16 * vig, uFilmPolish);
 
-                    float glow = smoothstep(0.74, 1.0, luma(workingColor));
-                    workingColor += vec3(1.0, 0.88, 0.70) * glow * 0.08 * uFilmPolish;
+                    float glow = smoothstep(0.78, 1.0, luma(workingColor));
+                    workingColor += vec3(1.0, 0.90, 0.76) * glow * 0.06 * uFilmPolish;
 
-                    float grain = fract(sin(dot(vScreenUv + vec2(uTime * 0.13), vec2(12.9898, 78.233))) * 437.5453);
-                    workingColor += (grain - 0.5) * 0.022 * uFilmPolish;
+                    float grain = fract(sin(dot(clampedMaskUv + vec2(uTime * 0.13), vec2(12.9898, 78.233))) * 437.5453);
+                    workingColor += (grain - 0.5) * 0.015 * uFilmPolish;
                 }
 
                 gl_FragColor = vec4(clamp(workingColor, 0.0, 1.0), 1.0);

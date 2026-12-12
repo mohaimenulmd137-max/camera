@@ -52,8 +52,8 @@ class CinemaCameraController(private val context: Context) {
 
     val surfaceProcessor = CinemaSurfaceProcessor()
     private val analysisExecutor = Executors.newSingleThreadExecutor()
-    private val segmentationAnalyzer = SubjectSegmentationAnalyzer { w, h, buf, hasSubject ->
-        surfaceProcessor.updateSubjectMask(w, h, buf, hasSubject)
+    private val segmentationAnalyzer = SubjectSegmentationAnalyzer { w, h, buf, hasSubject, rotDeg ->
+        surfaceProcessor.updateSubjectMask(w, h, buf, hasSubject, rotDeg)
     }
 
     var exposureRange: IntRange = -12..12
@@ -84,7 +84,9 @@ class CinemaCameraController(private val context: Context) {
                 // Query device-supported FPS ranges so we never force an invalid range like [24, 24]
                 val supportedFpsRange = findSupportedFpsRange(provider, selector, config.fps.fps)
 
+                val displayRotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
                 val previewBuilder = Preview.Builder()
+                    .setTargetRotation(displayRotation)
                 if (supportedFpsRange != null) {
                     Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
                         CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
@@ -106,9 +108,10 @@ class CinemaCameraController(private val context: Context) {
                 )
                 val recorder = Recorder.Builder()
                     .setQualitySelector(qualitySelector)
-                    .setTargetVideoEncodingBitRate(18_000_000)
+                    .setTargetVideoEncodingBitRate(22_000_000)
                     .build()
                 val vcBuilder = VideoCapture.Builder(recorder)
+                    .setTargetRotation(displayRotation)
                 if (supportedFpsRange != null) {
                     Camera2Interop.Extender(vcBuilder).setCaptureRequestOption(
                         CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,

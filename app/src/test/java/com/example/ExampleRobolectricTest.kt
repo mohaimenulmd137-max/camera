@@ -7,6 +7,7 @@ import com.example.model.AudioCaptureMode
 import com.example.model.CameraEffectConfig
 import com.example.model.CinemaLut
 import com.example.model.FpsPreset
+import com.example.model.MicBoostLevel
 import com.example.model.TeleprompterConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -30,8 +31,9 @@ class ExampleRobolectricTest {
   fun `default cinema config enables smart hdr mirror glow and studio mic`() {
     val config = CameraEffectConfig()
     assertEquals(FpsPreset.STANDARD_30, config.fps)
-    assertEquals(CinemaLut.TEAL_ORANGE, config.lut)
+    assertEquals(CinemaLut.NATURAL_PRO, config.lut)
     assertEquals(AudioCaptureMode.AUTO_STUDIO_MIC, config.audioCaptureMode)
+    assertEquals(MicBoostLevel.PD100X_MAX, config.micBoostLevel)
     assertTrue(config.smartHdr >= 0.8f)
     assertTrue(config.lowLightMirrorGlow >= 0.7f)
     assertTrue(AspectRatioPreset.entries.size >= 5)

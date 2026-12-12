@@ -15,6 +15,12 @@ enum class AudioCaptureMode(val label: String, val subtitle: String) {
     )
 }
 
+enum class MicBoostLevel(val label: String, val multiplier: Float, val subtitle: String) {
+    BALANCED("Normal (+6dB)", 2.0f, "For loud rooms or built-in mic"),
+    STUDIO_HIGH("Studio High (+12dB)", 4.0f, "Recommended for clear Hollywood voice"),
+    PD100X_MAX("Max USB / PD100X (+20dB)", 9.5f, "Maximum gain + limiter for dynamic mics")
+}
+
 enum class CinemaLut(
     val id: Int,
     val label: String,
@@ -22,6 +28,13 @@ enum class CinemaLut(
     val swatchPrimary: Color,
     val swatchSecondary: Color
 ) {
+    NATURAL_PRO(
+        id = 0,
+        label = "ARRI Cinema",
+        badge = "ARRI",
+        swatchPrimary = Color(0xFFF8FAFC),
+        swatchSecondary = Color(0xFF334155)
+    ),
     TEAL_ORANGE(
         id = 1,
         label = "Blockbuster",
@@ -56,13 +69,6 @@ enum class CinemaLut(
         badge = "TOON",
         swatchPrimary = Color(0xFF38BDF8),
         swatchSecondary = Color(0xFFF472B6)
-    ),
-    NATURAL_PRO(
-        id = 0,
-        label = "iPhone HDR",
-        badge = "HDR",
-        swatchPrimary = Color(0xFFE2E8F0),
-        swatchSecondary = Color(0xFF475569)
     )
 }
 
@@ -109,14 +115,14 @@ enum class TeleprompterColor(val label: String, val colorLong: Long) {
 }
 
 data class CameraEffectConfig(
-    val lut: CinemaLut = CinemaLut.TEAL_ORANGE,
-    val gradeIntensity: Float = 0.80f,
-    val smartHdr: Float = 0.85f,         // Sunlight highlight roll-off + balanced dynamic range
-    val lowLightMirrorGlow: Float = 0.78f, // Low-light subject relighting + bilateral skin clarity
-    val backgroundBlur: Float = 0.60f,
-    val cartoonAmount: Float = 0.25f,
+    val lut: CinemaLut = CinemaLut.NATURAL_PRO,
+    val gradeIntensity: Float = 0.72f,
+    val smartHdr: Float = 0.85f,
+    val lowLightMirrorGlow: Float = 0.75f,
+    val backgroundBlur: Float = 0.55f,
+    val cartoonAmount: Float = 0.10f,
     val cartoonSubjectOnly: Boolean = true,
-    val filmPolish: Float = 0.35f,
+    val filmPolish: Float = 0.25f,
     val aspectRatio: AspectRatioPreset = AspectRatioPreset.REELS_9_16,
     val resolution: VideoResolutionPreset = VideoResolutionPreset.FHD_1080,
     val fps: FpsPreset = FpsPreset.STANDARD_30,
@@ -126,7 +132,8 @@ data class CameraEffectConfig(
     val isFrontFillLightOn: Boolean = false,
     val isFocusLocked: Boolean = false,
     val linearZoom: Float = 0f,
-    val audioCaptureMode: AudioCaptureMode = AudioCaptureMode.AUTO_STUDIO_MIC
+    val audioCaptureMode: AudioCaptureMode = AudioCaptureMode.AUTO_STUDIO_MIC,
+    val micBoostLevel: MicBoostLevel = MicBoostLevel.PD100X_MAX
 )
 
 data class TeleprompterConfig(
