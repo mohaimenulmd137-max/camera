@@ -2,12 +2,14 @@ package com.example.camera
 
 import android.content.ContentValues
 import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Range
 import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
@@ -39,7 +41,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Manages CameraX binding with Video-Only recording (mic never touched),
- * CinemaSurfaceProcessor GL effects, ML Kit subject segmentation, and Camera2 pro FPS/EV controls.
+ * CinemaSurfaceProcessor GL effects, ML Kit subject segmentation, and safe Camera2 FPS/EV controls.
  */
 class CinemaCameraController(private val context: Context) {
 
@@ -79,11 +81,14 @@ class CinemaCameraController(private val context: Context) {
                     CameraSelector.DEFAULT_BACK_CAMERA
                 }
 
+                // Query device-supported FPS ranges so we never force an invalid range like [24, 24]
+                val supportedFpsRange = findSupportedFpsRange(provider, selector, config.fps.fps)
+
                 val previewBuilder = Preview.Builder()
-                Camera2Interop.Extender(previewBuilder).apply {
-                    setCaptureRequestOption(
+                if (supportedFpsRange != null) {
+                    Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
                         CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                        Range(config.fps.fps, config.fps.fps)
+                        supportedFpsRange
                     )
                 }
                 val preview = previewBuilder.build().apply {
@@ -101,13 +106,13 @@ class CinemaCameraController(private val context: Context) {
                 )
                 val recorder = Recorder.Builder()
                     .setQualitySelector(qualitySelector)
-                    .setTargetVideoEncodingBitRate(18_000_000) // Crisp cinema bitrate
+                    .setTargetVideoEncodingBitRate(18_000_000)
                     .build()
                 val vcBuilder = VideoCapture.Builder(recorder)
-                Camera2Interop.Extender(vcBuilder).apply {
-                    setCaptureRequestOption(
+                if (supportedFpsRange != null) {
+                    Camera2Interop.Extender(vcBuilder).setCaptureRequestOption(
                         CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                        Range(config.fps.fps, config.fps.fps)
+                        supportedFpsRange
                     )
                 }
                 val vc = vcBuilder.build()
@@ -133,14 +138,15 @@ class CinemaCameraController(private val context: Context) {
                     Log.e(TAG, "CameraEffect error", throwable)
                 }
 
-                val useCaseGroup = UseCaseGroup.Builder()
-                    .addUseCase(preview)
-                    .addUseCase(vc)
-                    .addUseCase(analysis)
-                    .addEffect(cameraEffect)
-                    .build()
-
-                val boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
+                val boundCamera = bindWithGracefulFallback(
+                    provider = provider,
+                    lifecycleOwner = lifecycleOwner,
+                    selector = selector,
+                    preview = preview,
+                    videoCapture = vc,
+                    analysis = analysis,
+                    cameraEffect = cameraEffect
+                )
                 camera = boundCamera
 
                 val expState = boundCamera.cameraInfo.exposureState
@@ -156,6 +162,61 @@ class CinemaCameraController(private val context: Context) {
                 onError(e.localizedMessage ?: "Unable to initialize camera")
             }
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun findSupportedFpsRange(
+        provider: ProcessCameraProvider,
+        selector: CameraSelector,
+        targetFps: Int
+    ): Range<Int>? {
+        return try {
+            val info = selector.filter(provider.availableCameraInfos).firstOrNull() ?: return null
+            val ranges = Camera2CameraInfo.from(info)
+                .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?: return null
+            // Prefer exact fixed range if supported, else variable range whose upper matches targetFps
+            ranges.firstOrNull { it.lower == targetFps && it.upper == targetFps }
+                ?: ranges.firstOrNull { it.upper == targetFps }
+                ?: ranges.filter { targetFps in it.lower..it.upper }.minByOrNull { it.upper - it.lower }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun bindWithGracefulFallback(
+        provider: ProcessCameraProvider,
+        lifecycleOwner: LifecycleOwner,
+        selector: CameraSelector,
+        preview: Preview,
+        videoCapture: VideoCapture<Recorder>,
+        analysis: ImageAnalysis,
+        cameraEffect: androidx.camera.core.CameraEffect
+    ): Camera {
+        return try {
+            val fullGroup = UseCaseGroup.Builder()
+                .addUseCase(preview)
+                .addUseCase(videoCapture)
+                .addUseCase(analysis)
+                .addEffect(cameraEffect)
+                .build()
+            provider.bindToLifecycle(lifecycleOwner, selector, fullGroup)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "3-stream CameraEffect binding unsupported; retrying without ImageAnalysis", e)
+            provider.unbindAll()
+            try {
+                val twoStreamGroup = UseCaseGroup.Builder()
+                    .addUseCase(preview)
+                    .addUseCase(videoCapture)
+                    .addEffect(cameraEffect)
+                    .build()
+                provider.bindToLifecycle(lifecycleOwner, selector, twoStreamGroup)
+            } catch (e2: IllegalArgumentException) {
+                Log.w(TAG, "CameraEffect unsupported on device; falling back to standard Preview+VideoCapture", e2)
+                provider.unbindAll()
+                provider.bindToLifecycle(lifecycleOwner, selector, preview, videoCapture)
+            }
+        }
     }
 
     fun applyLiveControls(config: CameraEffectConfig) {
@@ -214,7 +275,6 @@ class CinemaCameraController(private val context: Context) {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         ).setContentValues(contentValues).build()
 
-        // Intentionally NO .withAudioEnabled() -> pure silent video track
         val pending = vc.output.prepareRecording(context, mediaStoreOutput)
 
         activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->

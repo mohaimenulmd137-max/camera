@@ -9,6 +9,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Cameraswitch
@@ -38,7 +39,6 @@ import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Subtitles
@@ -202,6 +202,12 @@ fun CameraStudioScreen(
                         }
                     }.also { previewViewRef = it }
                 },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Cinema Aspect Ratio Framing Guides (non-destructive ARRI monitor style)
+            AspectRatioFramingGuide(
+                targetRatio = cameraConfig.aspectRatio.ratio,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -539,7 +545,7 @@ fun CameraStudioScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.MergeType,
+                                imageVector = Icons.AutoMirrored.Rounded.MergeType,
                                 contentDescription = "Open Combine Studio",
                                 tint = TealAccent,
                                 modifier = Modifier.size(24.dp)
@@ -843,6 +849,54 @@ private fun QuickSlider(
             color = TextSecondary,
             modifier = Modifier.width(36.dp)
         )
+    }
+}
+
+@Composable
+private fun AspectRatioFramingGuide(
+    targetRatio: Float,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        if (size.width <= 0f || size.height <= 0f || targetRatio <= 0f) return@Canvas
+        val screenRatio = size.width / size.height
+        val frameW: Float
+        val frameH: Float
+        if (screenRatio > targetRatio) {
+            frameH = size.height * 0.88f
+            frameW = frameH * targetRatio
+        } else {
+            frameW = size.width * 0.94f
+            frameH = frameW / targetRatio
+        }
+        val left = (size.width - frameW) / 2f
+        val top = (size.height - frameH) / 2f
+        val right = left + frameW
+        val bottom = top + frameH
+
+        val scrim = Color(0x55000000)
+        // Subtle outer cinema matte guides
+        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset.Zero, size = androidx.compose.ui.geometry.Size(size.width, top))
+        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset(0f, bottom), size = androidx.compose.ui.geometry.Size(size.width, size.height - bottom))
+        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset(0f, top), size = androidx.compose.ui.geometry.Size(left, frameH))
+        drawRect(scrim, topLeft = androidx.compose.ui.geometry.Offset(right, top), size = androidx.compose.ui.geometry.Size(size.width - right, frameH))
+
+        // Crisp ARRI-style corner ticks
+        val tick = 18.dp.toPx()
+        val stroke = 1.5.dp.toPx()
+        val guideColor = Color(0xCCF5A623)
+        // Top-Left
+        drawLine(guideColor, androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Offset(left + tick, top), stroke)
+        drawLine(guideColor, androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Offset(left, top + tick), stroke)
+        // Top-Right
+        drawLine(guideColor, androidx.compose.ui.geometry.Offset(right, top), androidx.compose.ui.geometry.Offset(right - tick, top), stroke)
+        drawLine(guideColor, androidx.compose.ui.geometry.Offset(right, top), androidx.compose.ui.geometry.Offset(right, top + tick), stroke)
+        // Bottom-Left
+        drawLine(guideColor, androidx.compose.ui.geometry.Offset(left, bottom), androidx.compose.ui.geometry.Offset(left + tick, bottom), stroke)
+        drawLine(guideColor, androidx.compose.ui.geometry.Offset(left, bottom), androidx.compose.ui.geometry.Offset(left, bottom - tick), stroke)
+        // Bottom-Right
+        drawLine(guideColor, androidx.compose.ui.geometry.Offset(right, bottom), androidx.compose.ui.geometry.Offset(right - tick, bottom), stroke)
+        drawLine(guideColor, androidx.compose.ui.geometry.Offset(right, bottom), androidx.compose.ui.geometry.Offset(right, bottom - tick), stroke)
     }
 }
 

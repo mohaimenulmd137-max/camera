@@ -214,8 +214,7 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 filmPolish = cfg.filmPolish,
                 hasSubjectMask = hasSubject,
                 mirrorMaskX = cfg.isFrontCamera,
-                timeSec = timeSec,
-                targetAspect = cfg.aspectRatio.ratio
+                timeSec = timeSec
             )
             EGLExt.eglPresentationTimeANDROID(eglDisplay, target.eglSurface, timestampNs)
             EGL14.eglSwapBuffers(eglDisplay, target.eglSurface)
@@ -263,7 +262,7 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         val version = IntArray(2)
         EGL14.eglInitialize(eglDisplay, version, 0, version, 1)
 
-        val attribList = intArrayOf(
+        val recordableAttribs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8,
             EGL14.EGL_GREEN_SIZE, 8,
             EGL14.EGL_BLUE_SIZE, 8,
@@ -274,7 +273,18 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         )
         val configs = arrayOfNulls<EGLConfig>(1)
         val numConfigs = IntArray(1)
-        EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0)
+        EGL14.eglChooseConfig(eglDisplay, recordableAttribs, 0, configs, 0, 1, numConfigs, 0)
+        if (numConfigs[0] == 0 || configs[0] == null) {
+            val fallbackAttribs = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_NONE
+            )
+            EGL14.eglChooseConfig(eglDisplay, fallbackAttribs, 0, configs, 0, 1, numConfigs, 0)
+        }
         eglConfig = configs[0]
 
         val contextAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)

@@ -12,8 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.Button
@@ -130,7 +130,7 @@ fun AudioBridgeSheet(
                     .height(50.dp)
                     .testTag("go_to_combine_studio_button")
             ) {
-                Icon(Icons.Rounded.MergeType, contentDescription = null, modifier = Modifier.size(20.dp), tint = TealAccent)
+                Icon(Icons.AutoMirrored.Rounded.MergeType, contentDescription = null, modifier = Modifier.size(20.dp), tint = TealAccent)
                 Spacer(Modifier.size(8.dp))
                 Text("Open Combine Studio", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
             }
