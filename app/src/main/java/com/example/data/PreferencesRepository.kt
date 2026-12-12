@@ -1,0 +1,172 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AspectRatioPreset
+import com.example.model.CinemaLut
+import com.example.model.DEFAULT_TELEPROMPTER_SCRIPT
+import com.example.model.FpsPreset
+import com.example.model.RecordedClip
+import com.example.model.TeleprompterColor
+import com.example.model.TeleprompterConfig
+import com.example.model.TeleprompterWeight
+import com.example.model.VideoResolutionPreset
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+private val Context.cineToonDataStore: DataStore<Preferences> by preferencesDataStore(name = "cinetoon_prefs")
+
+class PreferencesRepository(private val context: Context) {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private object Keys {
+        val SCRIPT = stringPreferencesKey("tp_script")
+        val TP_VISIBLE = booleanPreferencesKey("tp_visible")
+        val TP_FULLSCREEN = booleanPreferencesKey("tp_fullscreen")
+        val TP_MIRRORED = booleanPreferencesKey("tp_mirrored")
+        val TP_SPEED = floatPreferencesKey("tp_speed")
+        val TP_FONT_SIZE = floatPreferencesKey("tp_font_size")
+        val TP_FONT_WEIGHT = stringPreferencesKey("tp_font_weight")
+        val TP_COLOR = stringPreferencesKey("tp_color")
+        val TP_BG_OPACITY = floatPreferencesKey("tp_bg_opacity")
+        val TP_OFFSET_X = floatPreferencesKey("tp_offset_x")
+        val TP_OFFSET_Y = floatPreferencesKey("tp_offset_y")
+        val TP_WIDTH = floatPreferencesKey("tp_width")
+        val TP_HEIGHT = floatPreferencesKey("tp_height")
+
+        val CAM_LUT = stringPreferencesKey("cam_lut")
+        val CAM_ASPECT = stringPreferencesKey("cam_aspect")
+        val CAM_RES = stringPreferencesKey("cam_res")
+        val CAM_FPS = stringPreferencesKey("cam_fps")
+        val CAM_BLUR = floatPreferencesKey("cam_blur")
+        val CAM_CARTOON = floatPreferencesKey("cam_cartoon")
+        val CAM_CARTOON_SUBJECT_ONLY = booleanPreferencesKey("cam_cartoon_subj_only")
+        val CAM_GRADE_INTENSITY = floatPreferencesKey("cam_grade_intensity")
+        val CAM_FILM_POLISH = floatPreferencesKey("cam_film_polish")
+
+        val RECORDED_CLIPS_JSON = stringPreferencesKey("recorded_clips_json")
+    }
+
+    val teleprompterConfigFlow: Flow<TeleprompterConfig> = context.cineToonDataStore.data.map { prefs ->
+        TeleprompterConfig(
+            isVisible = prefs[Keys.TP_VISIBLE] ?: true,
+            isPlaying = false,
+            isFullScreen = prefs[Keys.TP_FULLSCREEN] ?: false,
+            isMirrored = prefs[Keys.TP_MIRRORED] ?: false,
+            scriptText = prefs[Keys.SCRIPT] ?: DEFAULT_TELEPROMPTER_SCRIPT,
+            scrollSpeedPxPerSec = prefs[Keys.TP_SPEED] ?: 42f,
+            fontSizeSp = prefs[Keys.TP_FONT_SIZE] ?: 22f,
+            fontWeight = runCatching {
+                TeleprompterWeight.valueOf(prefs[Keys.TP_FONT_WEIGHT] ?: TeleprompterWeight.BOLD.name)
+            }.getOrDefault(TeleprompterWeight.BOLD),
+            textColor = runCatching {
+                TeleprompterColor.valueOf(prefs[Keys.TP_COLOR] ?: TeleprompterColor.WHITE.name)
+            }.getOrDefault(TeleprompterColor.WHITE),
+            backgroundOpacity = prefs[Keys.TP_BG_OPACITY] ?: 0.45f,
+            offsetXFraction = prefs[Keys.TP_OFFSET_X] ?: 0.05f,
+            offsetYFraction = prefs[Keys.TP_OFFSET_Y] ?: 0.12f,
+            widthFraction = prefs[Keys.TP_WIDTH] ?: 0.90f,
+            heightFraction = prefs[Keys.TP_HEIGHT] ?: 0.28f
+        )
+    }
+
+    val savedCameraSettingsFlow: Flow<SavedCameraSettings> = context.cineToonDataStore.data.map { prefs ->
+        SavedCameraSettings(
+            lut = runCatching {
+                CinemaLut.valueOf(prefs[Keys.CAM_LUT] ?: CinemaLut.TEAL_ORANGE.name)
+            }.getOrDefault(CinemaLut.TEAL_ORANGE),
+            aspectRatio = runCatching {
+                AspectRatioPreset.valueOf(prefs[Keys.CAM_ASPECT] ?: AspectRatioPreset.REELS_9_16.name)
+            }.getOrDefault(AspectRatioPreset.REELS_9_16),
+            resolution = runCatching {
+                VideoResolutionPreset.valueOf(prefs[Keys.CAM_RES] ?: VideoResolutionPreset.FHD_1080.name)
+            }.getOrDefault(VideoResolutionPreset.FHD_1080),
+            fps = runCatching {
+                FpsPreset.valueOf(prefs[Keys.CAM_FPS] ?: FpsPreset.CINEMA_24.name)
+            }.getOrDefault(FpsPreset.CINEMA_24),
+            backgroundBlur = prefs[Keys.CAM_BLUR] ?: 0.55f,
+            cartoonAmount = prefs[Keys.CAM_CARTOON] ?: 0.35f,
+            cartoonSubjectOnly = prefs[Keys.CAM_CARTOON_SUBJECT_ONLY] ?: true,
+            gradeIntensity = prefs[Keys.CAM_GRADE_INTENSITY] ?: 0.85f,
+            filmPolish = prefs[Keys.CAM_FILM_POLISH] ?: 0.45f
+        )
+    }
+
+    val recordedClipsFlow: Flow<List<RecordedClip>> = context.cineToonDataStore.data.map { prefs ->
+        val raw = prefs[Keys.RECORDED_CLIPS_JSON] ?: return@map emptyList()
+        runCatching { json.decodeFromString<List<RecordedClip>>(raw) }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveTeleprompterConfig(config: TeleprompterConfig) {
+        context.cineToonDataStore.edit { prefs ->
+            prefs[Keys.SCRIPT] = config.scriptText
+            prefs[Keys.TP_VISIBLE] = config.isVisible
+            prefs[Keys.TP_FULLSCREEN] = config.isFullScreen
+            prefs[Keys.TP_MIRRORED] = config.isMirrored
+            prefs[Keys.TP_SPEED] = config.scrollSpeedPxPerSec
+            prefs[Keys.TP_FONT_SIZE] = config.fontSizeSp
+            prefs[Keys.TP_FONT_WEIGHT] = config.fontWeight.name
+            prefs[Keys.TP_COLOR] = config.textColor.name
+            prefs[Keys.TP_BG_OPACITY] = config.backgroundOpacity
+            prefs[Keys.TP_OFFSET_X] = config.offsetXFraction
+            prefs[Keys.TP_OFFSET_Y] = config.offsetYFraction
+            prefs[Keys.TP_WIDTH] = config.widthFraction
+            prefs[Keys.TP_HEIGHT] = config.heightFraction
+        }
+    }
+
+    suspend fun saveCameraSettings(settings: SavedCameraSettings) {
+        context.cineToonDataStore.edit { prefs ->
+            prefs[Keys.CAM_LUT] = settings.lut.name
+            prefs[Keys.CAM_ASPECT] = settings.aspectRatio.name
+            prefs[Keys.CAM_RES] = settings.resolution.name
+            prefs[Keys.CAM_FPS] = settings.fps.name
+            prefs[Keys.CAM_BLUR] = settings.backgroundBlur
+            prefs[Keys.CAM_CARTOON] = settings.cartoonAmount
+            prefs[Keys.CAM_CARTOON_SUBJECT_ONLY] = settings.cartoonSubjectOnly
+            prefs[Keys.CAM_GRADE_INTENSITY] = settings.gradeIntensity
+            prefs[Keys.CAM_FILM_POLISH] = settings.filmPolish
+        }
+    }
+
+    suspend fun addRecordedClip(clip: RecordedClip) {
+        context.cineToonDataStore.edit { prefs ->
+            val current = prefs[Keys.RECORDED_CLIPS_JSON]?.let {
+                runCatching { json.decodeFromString<List<RecordedClip>>(it) }.getOrDefault(emptyList())
+            } ?: emptyList()
+            val updated = (listOf(clip) + current).distinctBy { it.uriString }.take(40)
+            prefs[Keys.RECORDED_CLIPS_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun removeRecordedClip(uriString: String) {
+        context.cineToonDataStore.edit { prefs ->
+            val current = prefs[Keys.RECORDED_CLIPS_JSON]?.let {
+                runCatching { json.decodeFromString<List<RecordedClip>>(it) }.getOrDefault(emptyList())
+            } ?: emptyList()
+            val updated = current.filterNot { it.uriString == uriString }
+            prefs[Keys.RECORDED_CLIPS_JSON] = json.encodeToString(updated)
+        }
+    }
+}
+
+data class SavedCameraSettings(
+    val lut: CinemaLut,
+    val aspectRatio: AspectRatioPreset,
+    val resolution: VideoResolutionPreset,
+    val fps: FpsPreset,
+    val backgroundBlur: Float,
+    val cartoonAmount: Float,
+    val cartoonSubjectOnly: Boolean,
+    val gradeIntensity: Float,
+    val filmPolish: Float
+)

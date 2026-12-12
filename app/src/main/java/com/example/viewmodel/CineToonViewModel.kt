@@ -1,0 +1,243 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.PreferencesRepository
+import com.example.data.SavedCameraSettings
+import com.example.media.AudioVideoMuxer
+import com.example.media.ExternalAudioHelper
+import com.example.model.AspectRatioPreset
+import com.example.model.CameraEffectConfig
+import com.example.model.MuxUiState
+import com.example.model.RecordedClip
+import com.example.model.TeleprompterConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+class CineToonViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefsRepo = PreferencesRepository(application)
+    private val muxer = AudioVideoMuxer(application)
+
+    private val _cameraConfig = MutableStateFlow(CameraEffectConfig())
+    val cameraConfig: StateFlow<CameraEffectConfig> = _cameraConfig.asStateFlow()
+
+    private val _teleprompterConfig = MutableStateFlow(TeleprompterConfig())
+    val teleprompterConfig: StateFlow<TeleprompterConfig> = _teleprompterConfig.asStateFlow()
+
+    val recordedClips: StateFlow<List<RecordedClip>> = prefsRepo.recordedClipsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _isRecording = MutableStateFlow(false)
+    val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
+
+    private val _recordingDurationMs = MutableStateFlow(0L)
+    val recordingDurationMs: StateFlow<Long> = _recordingDurationMs.asStateFlow()
+
+    private val _exposureRange = MutableStateFlow(-12..12)
+    val exposureRange: StateFlow<IntRange> = _exposureRange.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    // Combine Studio state
+    private val _selectedVideoUri = MutableStateFlow<Uri?>(null)
+    val selectedVideoUri: StateFlow<Uri?> = _selectedVideoUri.asStateFlow()
+
+    private val _selectedVideoName = MutableStateFlow<String?>(null)
+    val selectedVideoName: StateFlow<String?> = _selectedVideoName.asStateFlow()
+
+    private val _selectedAudioUri = MutableStateFlow<Uri?>(null)
+    val selectedAudioUri: StateFlow<Uri?> = _selectedAudioUri.asStateFlow()
+
+    private val _selectedAudioName = MutableStateFlow<String?>(null)
+    val selectedAudioName: StateFlow<String?> = _selectedAudioName.asStateFlow()
+
+    private val _audioOffsetMs = MutableStateFlow(0L)
+    val audioOffsetMs: StateFlow<Long> = _audioOffsetMs.asStateFlow()
+
+    private val _outputAspectRatio = MutableStateFlow<AspectRatioPreset?>(null)
+    val outputAspectRatio: StateFlow<AspectRatioPreset?> = _outputAspectRatio.asStateFlow()
+
+    private val _muxState = MutableStateFlow<MuxUiState>(MuxUiState.Idle)
+    val muxState: StateFlow<MuxUiState> = _muxState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val savedTp = prefsRepo.teleprompterConfigFlow.first()
+            _teleprompterConfig.value = savedTp
+
+            val savedCam = prefsRepo.savedCameraSettingsFlow.first()
+            _cameraConfig.update {
+                it.copy(
+                    lut = savedCam.lut,
+                    aspectRatio = savedCam.aspectRatio,
+                    resolution = savedCam.resolution,
+                    fps = savedCam.fps,
+                    backgroundBlur = savedCam.backgroundBlur,
+                    cartoonAmount = savedCam.cartoonAmount,
+                    cartoonSubjectOnly = savedCam.cartoonSubjectOnly,
+                    gradeIntensity = savedCam.gradeIntensity,
+                    filmPolish = savedCam.filmPolish
+                )
+            }
+        }
+    }
+
+    fun updateCameraConfig(newConfig: CameraEffectConfig) {
+        _cameraConfig.value = newConfig
+        viewModelScope.launch {
+            prefsRepo.saveCameraSettings(
+                SavedCameraSettings(
+                    lut = newConfig.lut,
+                    aspectRatio = newConfig.aspectRatio,
+                    resolution = newConfig.resolution,
+                    fps = newConfig.fps,
+                    backgroundBlur = newConfig.backgroundBlur,
+                    cartoonAmount = newConfig.cartoonAmount,
+                    cartoonSubjectOnly = newConfig.cartoonSubjectOnly,
+                    gradeIntensity = newConfig.gradeIntensity,
+                    filmPolish = newConfig.filmPolish
+                )
+            )
+        }
+    }
+
+    fun updateTeleprompterConfig(newConfig: TeleprompterConfig) {
+        _teleprompterConfig.value = newConfig
+        viewModelScope.launch {
+            prefsRepo.saveTeleprompterConfig(newConfig)
+        }
+    }
+
+    fun setExposureRange(range: IntRange) {
+        _exposureRange.value = range
+    }
+
+    fun onRecordingStarted() {
+        _isRecording.value = true
+        _recordingDurationMs.value = 0L
+    }
+
+    fun onRecordingDurationUpdate(durationMs: Long) {
+        _recordingDurationMs.value = durationMs
+    }
+
+    fun onRecordingFinalized(uriString: String, displayName: String, durationMs: Long) {
+        _isRecording.value = false
+        _recordingDurationMs.value = 0L
+        val cfg = _cameraConfig.value
+        val clip = RecordedClip(
+            uriString = uriString,
+            displayName = displayName,
+            durationMs = durationMs,
+            createdAtMs = System.currentTimeMillis(),
+            aspectRatioName = cfg.aspectRatio.label,
+            lutName = cfg.lut.label,
+            isCombinedWithAudio = false
+        )
+        viewModelScope.launch {
+            prefsRepo.addRecordedClip(clip)
+        }
+        _selectedVideoUri.value = Uri.parse(uriString)
+        _selectedVideoName.value = displayName
+        _outputAspectRatio.value = cfg.aspectRatio
+        _statusBanner.value = "Silent clip saved! Ready in Combine Studio."
+    }
+
+    fun onRecordingError(message: String) {
+        _isRecording.value = false
+        _recordingDurationMs.value = 0L
+        _statusBanner.value = message
+    }
+
+    fun clearStatusBanner() {
+        _statusBanner.value = null
+    }
+
+    fun showStatus(message: String) {
+        _statusBanner.value = message
+    }
+
+    fun selectVideoForCombine(uri: Uri, nameOverride: String? = null) {
+        _selectedVideoUri.value = uri
+        _selectedVideoName.value = nameOverride ?: ExternalAudioHelper.getDisplayName(getApplication(), uri)
+        _muxState.value = MuxUiState.Idle
+    }
+
+    fun selectAudioForCombine(uri: Uri) {
+        _selectedAudioUri.value = uri
+        _selectedAudioName.value = ExternalAudioHelper.getDisplayName(getApplication(), uri)
+        _muxState.value = MuxUiState.Idle
+    }
+
+    fun setAudioOffsetMs(offsetMs: Long) {
+        _audioOffsetMs.value = offsetMs.coerceIn(-5000L, 5000L)
+    }
+
+    fun setOutputAspectRatio(aspectRatio: AspectRatioPreset?) {
+        _outputAspectRatio.value = aspectRatio
+    }
+
+    fun startCombine() {
+        val vUri = _selectedVideoUri.value ?: return
+        val aUri = _selectedAudioUri.value ?: return
+
+        _muxState.value = MuxUiState.Processing(0, "Syncing video & voice recorder tracks...")
+        muxer.combine(
+            videoUri = vUri,
+            audioUri = aUri,
+            audioOffsetMs = _audioOffsetMs.value,
+            outputAspectRatio = _outputAspectRatio.value,
+            onProgress = { pct ->
+                _muxState.value = MuxUiState.Processing(pct, "Rendering Hollywood MP4 ($pct%)")
+            },
+            onCompleted = { outputUri, displayName ->
+                val clip = RecordedClip(
+                    uriString = outputUri.toString(),
+                    displayName = displayName,
+                    durationMs = ExternalAudioHelper.getDurationMs(getApplication(), outputUri),
+                    createdAtMs = System.currentTimeMillis(),
+                    aspectRatioName = _outputAspectRatio.value?.label ?: "Original",
+                    lutName = "Combined",
+                    isCombinedWithAudio = true
+                )
+                viewModelScope.launch {
+                    prefsRepo.addRecordedClip(clip)
+                }
+                _muxState.value = MuxUiState.Completed(outputUri.toString(), displayName)
+            },
+            onError = { msg ->
+                _muxState.value = MuxUiState.Error(msg)
+            }
+        )
+    }
+
+    fun cancelCombine() {
+        muxer.cancel()
+        _muxState.value = MuxUiState.Idle
+    }
+
+    fun resetMuxState() {
+        _muxState.value = MuxUiState.Idle
+    }
+
+    fun deleteClipFromVault(uriString: String) {
+        viewModelScope.launch {
+            prefsRepo.removeRecordedClip(uriString)
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        muxer.cancel()
+    }
+}

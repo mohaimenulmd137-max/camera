@@ -1,0 +1,6 @@
+{
+  "name": "CineToon",
+  "description": "Hollywood-grade silent video camera with real-time cartoon subject stylization, bokeh background blur, floating customizable teleprompter, and external audio sync studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,306 @@
+package com.example.camera
+
+import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.view.Surface
+import androidx.camera.core.CameraEffect
+import androidx.camera.core.SurfaceOutput
+import androidx.camera.core.SurfaceProcessor
+import androidx.camera.core.SurfaceRequest
+import androidx.core.util.Consumer
+import com.example.model.CameraEffectConfig
+import java.nio.ByteBuffer
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Dedicated GL thread CameraX SurfaceProcessor that applies real-time Cinema LUTs,
+ * Subject-Preserving Background Bokeh Blur, and Subtle Cartoon Stylization to both
+ * Preview and VideoCapture streams simultaneously.
+ */
+class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailableListener {
+
+    private val glThread = HandlerThread("CineToonGLThread").apply { start() }
+    val glHandler = Handler(glThread.looper)
+    val glExecutor = Executor { runnable -> glHandler.post(runnable) }
+
+    private val effectConfigRef = AtomicReference(CameraEffectConfig())
+
+    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var eglConfig: EGLConfig? = null
+    private var dummyPbuffer: EGLSurface = EGL14.EGL_NO_SURFACE
+
+    private var oesTexId: Int = 0
+    private var inputSurfaceTexture: SurfaceTexture? = null
+    private var inputSurface: Surface? = null
+    private val inputTransform = FloatArray(16)
+    private val outputTransform = FloatArray(16)
+
+    private val shaderProgram = CinemaShaderProgram()
+    private val outputSurfaces = LinkedHashMap<SurfaceOutput, OutputTarget>()
+
+    private var pendingMaskWidth = 0
+    private var pendingMaskHeight = 0
+    private var pendingMaskBytes: ByteArray? = null
+    private var pendingHasSubject = false
+    private val maskLock = Any()
+
+    private val startTimeNanos = System.nanoTime()
+    private var isReleased = false
+
+    private data class OutputTarget(
+        val surface: Surface,
+        val eglSurface: EGLSurface,
+        val width: Int,
+        val height: Int
+    )
+
+    init {
+        glHandler.post { initEgl() }
+    }
+
+    fun updateConfig(config: CameraEffectConfig) {
+        effectConfigRef.set(config)
+    }
+
+    fun updateSubjectMask(width: Int, height: Int, maskBuffer: ByteBuffer, hasSubject: Boolean) {
+        val bytes = ByteArray(maskBuffer.remaining())
+        maskBuffer.get(bytes)
+        synchronized(maskLock) {
+            pendingMaskWidth = width
+            pendingMaskHeight = height
+            pendingMaskBytes = bytes
+            pendingHasSubject = hasSubject
+        }
+    }
+
+    override fun onInputSurface(request: SurfaceRequest) {
+        if (isReleased) {
+            request.willNotProvideSurface()
+            return
+        }
+        glHandler.post {
+            if (isReleased) {
+                request.willNotProvideSurface()
+                return@post
+            }
+            makeCurrent(dummyPbuffer)
+            if (oesTexId == 0) {
+                val tex = IntArray(1)
+                GLES20.glGenTextures(1, tex, 0)
+                oesTexId = tex[0]
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            }
+
+            inputSurfaceTexture?.release()
+            inputSurface?.release()
+
+            val st = SurfaceTexture(oesTexId).apply {
+                setDefaultBufferSize(request.resolution.width, request.resolution.height)
+                setOnFrameAvailableListener(this@CinemaSurfaceProcessor, glHandler)
+            }
+            val surface = Surface(st)
+            inputSurfaceTexture = st
+            inputSurface = surface
+
+            request.provideSurface(surface, glExecutor) {
+                st.setOnFrameAvailableListener(null)
+                st.release()
+                surface.release()
+                if (inputSurfaceTexture === st) inputSurfaceTexture = null
+                if (inputSurface === surface) inputSurface = null
+            }
+        }
+    }
+
+    override fun onOutputSurface(surfaceOutput: SurfaceOutput) {
+        if (isReleased) {
+            surfaceOutput.close()
+            return
+        }
+        glHandler.post {
+            if (isReleased) {
+                surfaceOutput.close()
+                return@post
+            }
+            val surface = surfaceOutput.getSurface(glExecutor) {
+                glHandler.post {
+                    outputSurfaces.remove(surfaceOutput)?.let { target ->
+                        if (target.eglSurface != EGL14.EGL_NO_SURFACE) {
+                            EGL14.eglDestroySurface(eglDisplay, target.eglSurface)
+                        }
+                    }
+                    surfaceOutput.close()
+                }
+            }
+            val cfg = eglConfig ?: return@post
+            val eglSurface = EGL14.eglCreateWindowSurface(
+                eglDisplay,
+                cfg,
+                surface,
+                intArrayOf(EGL14.EGL_NONE),
+                0
+            )
+            if (eglSurface != null && eglSurface != EGL14.EGL_NO_SURFACE) {
+                outputSurfaces[surfaceOutput] = OutputTarget(
+                    surface = surface,
+                    eglSurface = eglSurface,
+                    width = surfaceOutput.size.width,
+                    height = surfaceOutput.size.height
+                )
+            }
+        }
+    }
+
+    override fun onFrameAvailable(surfaceTexture: SurfaceTexture) {
+        if (isReleased) return
+        makeCurrent(dummyPbuffer)
+        try {
+            surfaceTexture.updateTexImage()
+            surfaceTexture.getTransformMatrix(inputTransform)
+        } catch (e: Exception) {
+            Log.w(TAG, "updateTexImage skipped", e)
+            return
+        }
+
+        val timestampNs = surfaceTexture.timestamp
+
+        var maskW = 0
+        var maskH = 0
+        var maskData: ByteArray? = null
+        var hasSubject = false
+        synchronized(maskLock) {
+            maskW = pendingMaskWidth
+            maskH = pendingMaskHeight
+            maskData = pendingMaskBytes
+            hasSubject = pendingHasSubject
+            pendingMaskBytes = null
+        }
+        if (maskData != null && maskW > 0 && maskH > 0) {
+            shaderProgram.uploadMask(maskW, maskH, ByteBuffer.wrap(maskData))
+        }
+
+        val cfg = effectConfigRef.get()
+        val timeSec = (System.nanoTime() - startTimeNanos) / 1_000_000_000f
+
+        for ((surfaceOut, target) in outputSurfaces.entries.toList()) {
+            makeCurrent(target.eglSurface)
+            surfaceOut.updateTransformMatrix(outputTransform, inputTransform)
+            shaderProgram.draw(
+                oesTexId = oesTexId,
+                texMatrix = outputTransform,
+                viewportWidth = target.width,
+                viewportHeight = target.height,
+                lutPreset = cfg.lut.id,
+                gradeIntensity = cfg.gradeIntensity,
+                bgBlur = cfg.backgroundBlur,
+                cartoonAmount = cfg.cartoonAmount,
+                cartoonSubjectOnly = cfg.cartoonSubjectOnly,
+                filmPolish = cfg.filmPolish,
+                hasSubjectMask = hasSubject,
+                mirrorMaskX = cfg.isFrontCamera,
+                timeSec = timeSec,
+                targetAspect = cfg.aspectRatio.ratio
+            )
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, target.eglSurface, timestampNs)
+            EGL14.eglSwapBuffers(eglDisplay, target.eglSurface)
+        }
+    }
+
+    fun createCameraEffect(errorListener: Consumer<Throwable>): CameraEffect {
+        return CinemaCameraEffect(glExecutor, this, errorListener)
+    }
+
+    fun release() {
+        isReleased = true
+        glHandler.post {
+            outputSurfaces.values.forEach { target ->
+                if (target.eglSurface != EGL14.EGL_NO_SURFACE) {
+                    EGL14.eglDestroySurface(eglDisplay, target.eglSurface)
+                }
+            }
+            outputSurfaces.clear()
+            inputSurfaceTexture?.release()
+            inputSurface?.release()
+            shaderProgram.release()
+            if (oesTexId != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0)
+                oesTexId = 0
+            }
+            if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                if (dummyPbuffer != EGL14.EGL_NO_SURFACE) {
+                    EGL14.eglDestroySurface(eglDisplay, dummyPbuffer)
+                }
+                if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                    EGL14.eglDestroyContext(eglDisplay, eglContext)
+                }
+                EGL14.eglTerminate(eglDisplay)
+            }
+            eglDisplay = EGL14.EGL_NO_DISPLAY
+            eglContext = EGL14.EGL_NO_CONTEXT
+            glThread.quitSafely()
+        }
+    }
+
+    private fun initEgl() {
+        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        val version = IntArray(2)
+        EGL14.eglInitialize(eglDisplay, version, 0, version, 1)
+
+        val attribList = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL_RECORDABLE_ANDROID, 1,
+            EGL14.EGL_NONE
+        )
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val numConfigs = IntArray(1)
+        EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0)
+        eglConfig = configs[0]
+
+        val contextAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+        eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, contextAttribs, 0)
+
+        val pbufferAttribs = intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE)
+        dummyPbuffer = EGL14.eglCreatePbufferSurface(eglDisplay, eglConfig, pbufferAttribs, 0)
+
+        makeCurrent(dummyPbuffer)
+        shaderProgram.init()
+    }
+
+    private fun makeCurrent(surface: EGLSurface) {
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY && surface != EGL14.EGL_NO_SURFACE) {
+            EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)
+        }
+    }
+
+    private class CinemaCameraEffect(
+        executor: Executor,
+        processor: SurfaceProcessor,
+        errorListener: Consumer<Throwable>
+    ) : CameraEffect(PREVIEW or VIDEO_CAPTURE, executor, processor, errorListener)
+
+    companion object {
+        private const val TAG = "CinemaSurfaceProcessor"
+        private const val EGL_RECORDABLE_ANDROID = 0x3142
+    }
+}

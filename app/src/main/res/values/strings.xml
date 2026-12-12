@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">CineToon</string>
+    <string name="camera_permission_title">Camera Access Needed</string>
+    <string name="camera_permission_desc">CineToon needs camera access to film Hollywood-grade silent video. Your microphone stays completely free for your phone\'s Voice Recorder app.</string>
+    <string name="grant_camera_permission">Enable Camera</string>
+    <string name="silent_mode_badge">SILENT VIDEO · MIC FREE</string>
+    <string name="teleprompter_title">Teleprompter</string>
+    <string name="combine_studio_title">Combine Studio</string>
+</resources>
