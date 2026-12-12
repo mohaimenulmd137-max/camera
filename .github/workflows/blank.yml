@@ -46,11 +46,62 @@ jobs:
               -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      -       - name: Build Debug APK
-        run: gradle :app:assembleDebug
+      -       - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" -Dorg.gradle.workers.max=2 --stacktrace
 
-      - name: Upload Debug APK artifact
+      - name: Build Debug APK
+        if: ${{ github.event.inputs.build_type != 'release' }}
+        run: ./gradlew :app:assembleDebug -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" -Dorg.gradle.workers.max=2 --stacktrace
+
+      - name: Upload Debug APK
+        if: ${{ github.event.inputs.build_type != 'release' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ChitraFlow-Studio-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: CineToon-Studio-Debug-APK
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Prepare Release Keystore
+        if: ${{ github.event.inputs.build_type != 'debug' }}
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> $GITHUB_ENV
+          else
+            echo "No release keystore secrets found; generating temporary CI keystore for release build."
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias upload \
+              -storepass ci_store_pass_123 \
+              -keypass ci_store_pass_123 \
+              -dname "CN=ToonMotion Studio, OU=CI, O=ToonMotion, L=Cloud, S=CA, C=US"
+            echo "STORE_PASSWORD=ci_store_pass_123" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=ci_store_pass_123" >> $GITHUB_ENV
+          fi
+          echo "KEYSTORE_PATH=${{ github.workspace }}/my-upload-key.jks" >> $GITHUB_ENV
+
+      - name: Build Release APK & AAB
+        if: ${{ github.event.inputs.build_type != 'debug' }}
+        run: ./gradlew :app:assembleRelease :app:bundleRelease -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" -Dorg.gradle.workers.max=2 --stacktrace
+
+      - name: Upload Release APK
+        if: ${{ github.event.inputs.build_type != 'debug' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: CineToon-Studio-Release-APK
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release AAB
+        if: ${{ github.event.inputs.build_type != 'debug' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: CineToon-Studio-Release-AAB
+          path: app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
