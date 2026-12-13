@@ -24,6 +24,8 @@ class SubjectSegmentationAnalyzer(
         maskBytes: ByteBuffer,
         hasSubject: Boolean,
         rotationDegrees: Int,
+        rawImgWidth: Int,
+        rawImgHeight: Int,
         subjectFocusX: Float,
         subjectFocusY: Float
     ) -> Unit
@@ -47,6 +49,8 @@ class SubjectSegmentationAnalyzer(
             return
         }
 
+        val rawImgWidth = imageProxy.width
+        val rawImgHeight = imageProxy.height
         val rotationDegrees = imageProxy.imageInfo.rotationDegrees
         val inputImage = InputImage.fromMediaImage(mediaImage, rotationDegrees)
         segmenter.process(inputImage)
@@ -109,7 +113,17 @@ class SubjectSegmentationAnalyzer(
                     ((minY + (maxY - minY) * 0.28f) / height).coerceIn(0.10f, 0.85f)
                 } else 0.42f
 
-                onMaskReady(width, height, outBuf, hasSubject, rotationDegrees, focusX, focusY)
+                onMaskReady(
+                    width,
+                    height,
+                    outBuf,
+                    hasSubject,
+                    rotationDegrees,
+                    rawImgWidth,
+                    rawImgHeight,
+                    focusX,
+                    focusY
+                )
             }
             .addOnFailureListener { e ->
                 Log.w(TAG, "Segmentation failed", e)

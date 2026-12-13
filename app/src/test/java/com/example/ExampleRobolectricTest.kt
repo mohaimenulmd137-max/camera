@@ -37,8 +37,9 @@ class ExampleRobolectricTest {
     assertTrue(config.heroAutoFocus)
     assertEquals(AudioCaptureMode.AUTO_STUDIO_MIC, config.audioCaptureMode)
     assertEquals(MicBoostLevel.STUDIO_HIGH, config.micBoostLevel)
-    assertTrue(config.smartHdr >= 0.8f)
-    assertTrue(config.lowLightMirrorGlow >= 0.7f)
+    assertTrue(config.smartHdr >= 0.75f)
+    assertTrue(config.lowLightMirrorGlow >= 0.5f)
+    assertEquals(0f, config.cartoonAmount)
     assertTrue(AspectRatioPreset.entries.size >= 5)
   }
 

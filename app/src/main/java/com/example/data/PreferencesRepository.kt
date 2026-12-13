@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AspectRatioPreset
@@ -42,6 +43,7 @@ class PreferencesRepository(private val context: Context) {
         val TP_COLOR = stringPreferencesKey("tp_color")
         val TP_BG_OPACITY = floatPreferencesKey("tp_bg_opacity")
         val TP_AUTO_ROTATE = booleanPreferencesKey("tp_auto_rotate")
+        val TP_MANUAL_ROT_DEG = intPreferencesKey("tp_manual_rot_deg")
         val TP_OFFSET_X = floatPreferencesKey("tp_offset_x")
         val TP_OFFSET_Y = floatPreferencesKey("tp_offset_y")
         val TP_WIDTH = floatPreferencesKey("tp_width")
@@ -64,6 +66,7 @@ class PreferencesRepository(private val context: Context) {
         val CAM_FILM_POLISH = floatPreferencesKey("cam_film_polish")
         val CAM_AUDIO_MODE = stringPreferencesKey("cam_audio_mode")
         val CAM_MIC_BOOST = stringPreferencesKey("cam_mic_boost")
+        val CAM_TUNING_V2 = booleanPreferencesKey("cam_tuning_v2")
 
         val RECORDED_CLIPS_JSON = stringPreferencesKey("recorded_clips_json")
     }
@@ -75,6 +78,8 @@ class PreferencesRepository(private val context: Context) {
             isFullScreen = prefs[Keys.TP_FULLSCREEN] ?: false,
             isMirrored = prefs[Keys.TP_MIRRORED] ?: false,
             autoRotateWithPhone = prefs[Keys.TP_AUTO_ROTATE] ?: true,
+            manualRotationDeg = prefs[Keys.TP_MANUAL_ROT_DEG] ?: 0,
+            manualLandscape = (prefs[Keys.TP_MANUAL_ROT_DEG] ?: 0).let { it == 90 || it == -90 },
             scriptText = prefs[Keys.SCRIPT] ?: DEFAULT_TELEPROMPTER_SCRIPT,
             scrollSpeedPxPerSec = prefs[Keys.TP_SPEED] ?: 42f,
             fontSizeSp = prefs[Keys.TP_FONT_SIZE] ?: 22f,
@@ -93,6 +98,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     val savedCameraSettingsFlow: Flow<SavedCameraSettings> = context.cineToonDataStore.data.map { prefs ->
+        val migratedV2 = prefs[Keys.CAM_TUNING_V2] ?: false
         SavedCameraSettings(
             lut = runCatching {
                 CinemaLut.valueOf(prefs[Keys.CAM_LUT] ?: CinemaLut.NATURAL_PRO.name)
@@ -106,19 +112,19 @@ class PreferencesRepository(private val context: Context) {
             fps = runCatching {
                 FpsPreset.valueOf(prefs[Keys.CAM_FPS] ?: FpsPreset.STANDARD_30.name)
             }.getOrDefault(FpsPreset.STANDARD_30),
-            smartHdr = prefs[Keys.CAM_SMART_HDR] ?: 0.85f,
-            lowLightMirrorGlow = prefs[Keys.CAM_MIRROR_GLOW] ?: 0.75f,
-            backgroundBlur = prefs[Keys.CAM_BLUR] ?: 0.68f,
+            smartHdr = if (migratedV2) (prefs[Keys.CAM_SMART_HDR] ?: 0.80f) else 0.80f,
+            lowLightMirrorGlow = if (migratedV2) (prefs[Keys.CAM_MIRROR_GLOW] ?: 0.55f) else 0.55f,
+            backgroundBlur = if (migratedV2) (prefs[Keys.CAM_BLUR] ?: 0.42f) else 0.42f,
             studioLighting = runCatching {
                 StudioLightingPreset.valueOf(prefs[Keys.CAM_STUDIO_LIGHTING] ?: StudioLightingPreset.HERO_SPOTLIGHT.name)
             }.getOrDefault(StudioLightingPreset.HERO_SPOTLIGHT),
-            studioLightIntensity = prefs[Keys.CAM_STUDIO_LIGHT_POWER] ?: 0.78f,
-            backgroundDim = prefs[Keys.CAM_BG_DIM] ?: 0.42f,
+            studioLightIntensity = if (migratedV2) (prefs[Keys.CAM_STUDIO_LIGHT_POWER] ?: 0.40f) else 0.40f,
+            backgroundDim = if (migratedV2) (prefs[Keys.CAM_BG_DIM] ?: 0.15f) else 0.15f,
             heroAutoFocus = prefs[Keys.CAM_HERO_AF] ?: true,
-            cartoonAmount = prefs[Keys.CAM_CARTOON] ?: 0.10f,
+            cartoonAmount = if (migratedV2) (prefs[Keys.CAM_CARTOON] ?: 0.0f) else 0.0f,
             cartoonSubjectOnly = prefs[Keys.CAM_CARTOON_SUBJECT_ONLY] ?: true,
-            gradeIntensity = prefs[Keys.CAM_GRADE_INTENSITY] ?: 0.72f,
-            filmPolish = prefs[Keys.CAM_FILM_POLISH] ?: 0.22f,
+            gradeIntensity = if (migratedV2) (prefs[Keys.CAM_GRADE_INTENSITY] ?: 0.65f) else 0.65f,
+            filmPolish = if (migratedV2) (prefs[Keys.CAM_FILM_POLISH] ?: 0.14f) else 0.14f,
             audioCaptureMode = runCatching {
                 AudioCaptureMode.valueOf(prefs[Keys.CAM_AUDIO_MODE] ?: AudioCaptureMode.AUTO_STUDIO_MIC.name)
             }.getOrDefault(AudioCaptureMode.AUTO_STUDIO_MIC),
@@ -145,6 +151,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.TP_COLOR] = config.textColor.name
             prefs[Keys.TP_BG_OPACITY] = config.backgroundOpacity
             prefs[Keys.TP_AUTO_ROTATE] = config.autoRotateWithPhone
+            prefs[Keys.TP_MANUAL_ROT_DEG] = config.manualRotationDeg
             prefs[Keys.TP_OFFSET_X] = config.offsetXFraction
             prefs[Keys.TP_OFFSET_Y] = config.offsetYFraction
             prefs[Keys.TP_WIDTH] = config.widthFraction
@@ -171,6 +178,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.CAM_FILM_POLISH] = settings.filmPolish
             prefs[Keys.CAM_AUDIO_MODE] = settings.audioCaptureMode.name
             prefs[Keys.CAM_MIC_BOOST] = settings.micBoostLevel.name
+            prefs[Keys.CAM_TUNING_V2] = true
         }
     }
 

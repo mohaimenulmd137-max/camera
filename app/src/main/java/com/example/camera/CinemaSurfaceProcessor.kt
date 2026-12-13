@@ -58,6 +58,10 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
     private var pendingMaskBytes: ByteArray? = null
     private var pendingHasSubject = false
     private var pendingMaskRotationDeg = 90
+    private var pendingRawImgWidth = 0
+    private var pendingRawImgHeight = 0
+    private var inputSurfaceWidth = 0
+    private var inputSurfaceHeight = 0
     private val maskLock = Any()
 
     private val startTimeNanos = System.nanoTime()
@@ -83,7 +87,9 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         height: Int,
         maskBuffer: ByteBuffer,
         hasSubject: Boolean,
-        rotationDegrees: Int
+        rotationDegrees: Int,
+        rawImgWidth: Int,
+        rawImgHeight: Int
     ) {
         val bytes = ByteArray(maskBuffer.remaining())
         maskBuffer.get(bytes)
@@ -93,6 +99,8 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
             pendingMaskBytes = bytes
             pendingHasSubject = hasSubject
             pendingMaskRotationDeg = rotationDegrees
+            pendingRawImgWidth = rawImgWidth
+            pendingRawImgHeight = rawImgHeight
         }
     }
 
@@ -106,6 +114,8 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
                 request.willNotProvideSurface()
                 return@post
             }
+            inputSurfaceWidth = request.resolution.width
+            inputSurfaceHeight = request.resolution.height
             makeCurrent(dummyPbuffer)
             if (oesTexId == 0) {
                 val tex = IntArray(1)
@@ -199,18 +209,29 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
         var maskData: ByteArray? = null
         var hasSubject = false
         var maskRotDeg = 90
+        var rawImgW = 0
+        var rawImgH = 0
         synchronized(maskLock) {
             maskW = pendingMaskWidth
             maskH = pendingMaskHeight
             maskData = pendingMaskBytes
             hasSubject = pendingHasSubject
             maskRotDeg = pendingMaskRotationDeg
+            rawImgW = pendingRawImgWidth
+            rawImgH = pendingRawImgHeight
             pendingMaskBytes = null
         }
         if (maskData != null && maskW > 0 && maskH > 0) {
             shaderProgram.uploadMask(maskW, maskH, ByteBuffer.wrap(maskData))
         }
-        buildSensorToMaskMatrix(maskRotDeg, sensorToMaskMatrix)
+        buildSensorToMaskMatrix(
+            rotationDegrees = maskRotDeg,
+            inputW = inputSurfaceWidth,
+            inputH = inputSurfaceHeight,
+            rawImgW = rawImgW,
+            rawImgH = rawImgH,
+            out = sensorToMaskMatrix
+        )
 
         val cfg = effectConfigRef.get()
         val timeSec = (System.nanoTime() - startTimeNanos) / 1_000_000_000f
@@ -245,38 +266,67 @@ class CinemaSurfaceProcessor : SurfaceProcessor, SurfaceTexture.OnFrameAvailable
     }
 
     /**
-     * Converts GL sensor UV (bottom-left origin) to ML Kit upright mask UV (top-left origin)
-     * according to ImageProxy.imageInfo.rotationDegrees (0, 90, 180, 270).
+     * Converts GL sensor UV (bottom-left origin) to ML Kit upright mask UV (top-left origin),
+     * compensating for any sensor aspect-ratio crop difference (e.g. 16:9 video vs 4:3 analysis)
+     * and ImageProxy.imageInfo.rotationDegrees (0, 90, 180, 270).
      */
-    private fun buildSensorToMaskMatrix(rotationDegrees: Int, out: FloatArray) {
-        for (i in out.indices) out[i] = 0f
-        out[10] = 1f
-        out[15] = 1f
+    private fun buildSensorToMaskMatrix(
+        rotationDegrees: Int,
+        inputW: Int,
+        inputH: Int,
+        rawImgW: Int,
+        rawImgH: Int,
+        out: FloatArray
+    ) {
+        val rotMat = FloatArray(16)
+        rotMat[10] = 1f
+        rotMat[15] = 1f
         when (((rotationDegrees % 360) + 360) % 360) {
             90 -> {
                 // u' = gy, v' = gx
-                out[1] = 1f
-                out[4] = 1f
+                rotMat[1] = 1f
+                rotMat[4] = 1f
             }
             180 -> {
                 // u' = 1 - gx, v' = gy
-                out[0] = -1f
-                out[12] = 1f
-                out[5] = 1f
+                rotMat[0] = -1f
+                rotMat[12] = 1f
+                rotMat[5] = 1f
             }
             270 -> {
                 // u' = 1 - gy, v' = 1 - gx
-                out[4] = -1f
-                out[12] = 1f
-                out[1] = -1f
-                out[13] = 1f
+                rotMat[4] = -1f
+                rotMat[12] = 1f
+                rotMat[1] = -1f
+                rotMat[13] = 1f
             }
             else -> {
                 // 0 deg: u' = gx, v' = 1 - gy
-                out[0] = 1f
-                out[5] = -1f
-                out[13] = 1f
+                rotMat[0] = 1f
+                rotMat[5] = -1f
+                rotMat[13] = 1f
             }
+        }
+
+        if (inputW > 0 && inputH > 0 && rawImgW > 0 && rawImgH > 0) {
+            val inputAspect = inputW.toFloat() / inputH.toFloat()
+            val imgAspect = rawImgW.toFloat() / rawImgH.toFloat()
+            var scaleX = 1f
+            var scaleY = 1f
+            if (inputAspect > imgAspect + 0.01f) {
+                scaleY = imgAspect / inputAspect
+            } else if (imgAspect > inputAspect + 0.01f) {
+                scaleX = inputAspect / imgAspect
+            }
+            val cropMat = FloatArray(16)
+            Matrix.setIdentityM(cropMat, 0)
+            cropMat[0] = scaleX
+            cropMat[5] = scaleY
+            cropMat[12] = 0.5f * (1f - scaleX)
+            cropMat[13] = 0.5f * (1f - scaleY)
+            Matrix.multiplyMM(out, 0, rotMat, 0, cropMat, 0)
+        } else {
+            System.arraycopy(rotMat, 0, out, 0, 16)
         }
     }
 

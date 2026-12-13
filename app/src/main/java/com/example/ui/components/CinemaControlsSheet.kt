@@ -214,7 +214,7 @@ fun CinemaControlsSheet(
             }
 
             SliderControlRow(
-                label = "Studio Key + Rim Light Power",
+                label = "Studio Key Light Power",
                 valueText = "${(config.studioLightIntensity * 100).roundToInt()}%",
                 value = config.studioLightIntensity,
                 accentColor = AmberGold,
@@ -223,7 +223,7 @@ fun CinemaControlsSheet(
             )
 
             SliderControlRow(
-                label = "Background Spotlight Dim",
+                label = "Background Separation",
                 valueText = "${(config.backgroundDim * 100).roundToInt()}%",
                 value = config.backgroundDim,
                 accentColor = TealAccent,

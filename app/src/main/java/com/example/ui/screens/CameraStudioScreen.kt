@@ -571,10 +571,7 @@ fun CameraStudioScreen(
                 deviceUiRotationDeg = deviceUiRotationDeg,
                 onConfigChange = viewModel::updateTeleprompterConfig,
                 onOpenEditor = { showTeleprompterEditor = true },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
+                modifier = Modifier.fillMaxSize()
             )
 
             // 4) Right Edge Camera Hardware Controls (Flip, Torch / Front Fill Light, AE/AF Lock)

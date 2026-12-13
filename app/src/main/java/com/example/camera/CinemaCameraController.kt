@@ -19,6 +19,7 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -73,8 +74,8 @@ class CinemaCameraController(private val context: Context) {
     private var lastLockedHeroY = -1f
     private var lastHeroFocusTimeMs = 0L
 
-    private val segmentationAnalyzer = SubjectSegmentationAnalyzer { w, h, buf, hasSubject, rotDeg, focusX, focusY ->
-        surfaceProcessor.updateSubjectMask(w, h, buf, hasSubject, rotDeg)
+    private val segmentationAnalyzer = SubjectSegmentationAnalyzer { w, h, buf, hasSubject, rotDeg, rawW, rawH, focusX, focusY ->
+        surfaceProcessor.updateSubjectMask(w, h, buf, hasSubject, rotDeg, rawW, rawH)
         _isHeroSubjectTracked.value = hasSubject
         if (hasSubject) {
             handleHeroAutoFocus(focusX, focusY)
@@ -144,12 +145,14 @@ class CinemaCameraController(private val context: Context) {
                 videoCapture = vc
 
                 val analysis = ImageAnalysis.Builder()
+                    .setTargetRotation(displayRotation)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setResolutionSelector(
                         ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                             .setResolutionStrategy(
                                 ResolutionStrategy(
-                                    android.util.Size(480, 360),
+                                    android.util.Size(640, 360),
                                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                                 )
                             ).build()
@@ -229,12 +232,26 @@ class CinemaCameraController(private val context: Context) {
                 )
             }
 
-            // 2) High-Quality Sensor Noise Reduction (cleaner low light before GL shader)
+            // 2) High-Quality Sensor Noise Reduction, Aberration Guard & Tone Curve (true cinema clarity)
             val nrModes = cam2.getCameraCharacteristic(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
             if (nrModes?.contains(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true) {
                 ext.setCaptureRequestOption(
                     CaptureRequest.NOISE_REDUCTION_MODE,
                     CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                )
+            }
+            val abModes = cam2.getCameraCharacteristic(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES)
+            if (abModes?.contains(CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY) == true) {
+                ext.setCaptureRequestOption(
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                    CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                )
+            }
+            val tmModes = cam2.getCameraCharacteristic(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+            if (tmModes?.contains(CameraMetadata.TONEMAP_MODE_HIGH_QUALITY) == true) {
+                ext.setCaptureRequestOption(
+                    CaptureRequest.TONEMAP_MODE,
+                    CameraMetadata.TONEMAP_MODE_HIGH_QUALITY
                 )
             }
 
