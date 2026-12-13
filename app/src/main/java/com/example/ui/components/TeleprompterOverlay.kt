@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -73,15 +75,18 @@ import com.example.ui.theme.TealAccent
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Floating, draggable, resizable, and full-screen-capable Teleprompter overlay
- * rendered over the camera preview (never burned into the recorded MP4).
+ * Floating, draggable, resizable, and orientation-aware Teleprompter overlay.
+ * Automatically rotates smoothly with the phone (9:16 portrait or 16:9 landscape left/right)
+ * even when system Auto-Rotate is turned off, or can be flipped manually anytime.
  */
 @Composable
 fun TeleprompterOverlay(
     config: TeleprompterConfig,
+    deviceUiRotationDeg: Float = 0f,
     onConfigChange: (TeleprompterConfig) -> Unit,
     onOpenEditor: () -> Unit,
     modifier: Modifier = Modifier
@@ -90,6 +95,17 @@ fun TeleprompterOverlay(
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+
+    val targetRotationDeg = when {
+        config.autoRotateWithPhone -> deviceUiRotationDeg
+        config.manualLandscape -> 90f
+        else -> 0f
+    }
+    val animatedRotation by animateFloatAsState(
+        targetValue = targetRotationDeg,
+        label = "teleprompterRotation"
+    )
+    val isLandscape = abs(targetRotationDeg) > 45f
 
     // Continuous smooth frame-synced auto-scroll
     LaunchedEffect(config.isPlaying, config.isVisible) {
@@ -124,41 +140,68 @@ fun TeleprompterOverlay(
             val containerWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
             val containerHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
+            // Swap logical width/height when phone is held sideways so 16:9 teleprompter uses full landscape span!
+            val logicalW = if (isLandscape) containerHeightPx else containerWidthPx
+            val logicalH = if (isLandscape) containerWidthPx else containerHeightPx
+
             val boxWidthPx = if (config.isFullScreen) {
-                containerWidthPx
+                logicalW * if (isLandscape) 0.90f else 1f
             } else {
-                (containerWidthPx * config.widthFraction).coerceIn(containerWidthPx * 0.42f, containerWidthPx)
+                (logicalW * config.widthFraction).coerceIn(logicalW * 0.42f, logicalW)
             }
             val boxHeightPx = if (config.isFullScreen) {
-                containerHeightPx * 0.78f
+                logicalH * 0.78f
             } else {
-                (containerHeightPx * config.heightFraction).coerceIn(containerHeightPx * 0.16f, containerHeightPx * 0.85f)
+                (logicalH * config.heightFraction).coerceIn(logicalH * 0.24f, logicalH * 0.88f)
             }
 
             val posX = if (config.isFullScreen) {
-                0f
+                (logicalW - boxWidthPx) / 2f
             } else {
-                (containerWidthPx * config.offsetXFraction).coerceIn(0f, (containerWidthPx - boxWidthPx).coerceAtLeast(0f))
+                (logicalW * config.offsetXFraction).coerceIn(0f, (logicalW - boxWidthPx).coerceAtLeast(0f))
             }
             val posY = if (config.isFullScreen) {
-                containerHeightPx * 0.08f
+                logicalH * 0.08f
             } else {
-                (containerHeightPx * config.offsetYFraction).coerceIn(0f, (containerHeightPx - boxHeightPx).coerceAtLeast(0f))
+                (logicalH * config.offsetYFraction).coerceIn(0f, (logicalH - boxHeightPx).coerceAtLeast(0f))
             }
 
-            var liveX by remember(posX) { mutableFloatStateOf(posX) }
-            var liveY by remember(posY) { mutableFloatStateOf(posY) }
-            var liveW by remember(boxWidthPx) { mutableFloatStateOf(boxWidthPx) }
-            var liveH by remember(boxHeightPx) { mutableFloatStateOf(boxHeightPx) }
+            var liveX by remember(posX, isLandscape) { mutableFloatStateOf(posX) }
+            var liveY by remember(posY, isLandscape) { mutableFloatStateOf(posY) }
+            var liveW by remember(boxWidthPx, isLandscape) { mutableFloatStateOf(boxWidthPx) }
+            var liveH by remember(boxHeightPx, isLandscape) { mutableFloatStateOf(boxHeightPx) }
+
+            // Map logical (liveX, liveY, liveW, liveH) center into portrait screen coordinates
+            val cx: Float
+            val cy: Float
+            when {
+                targetRotationDeg > 45f -> {
+                    cx = containerWidthPx - (liveY + liveH / 2f)
+                    cy = liveX + liveW / 2f
+                }
+                targetRotationDeg < -45f -> {
+                    cx = liveY + liveH / 2f
+                    cy = containerHeightPx - (liveX + liveW / 2f)
+                }
+                else -> {
+                    cx = liveX + liveW / 2f
+                    cy = liveY + liveH / 2f
+                }
+            }
+            val screenTopLeftX = cx - liveW / 2f
+            val screenTopLeftY = cy - liveH / 2f
 
             val boxWidthDp = with(density) { liveW.toDp() }
             val boxHeightDp = with(density) { liveH.toDp() }
 
             Surface(
                 modifier = Modifier
-                    .offset { IntOffset(liveX.roundToInt(), liveY.roundToInt()) }
+                    .offset { IntOffset(screenTopLeftX.roundToInt(), screenTopLeftY.roundToInt()) }
                     .width(boxWidthDp)
                     .height(boxHeightDp)
+                    .graphicsLayer {
+                        rotationZ = animatedRotation
+                    }
                     .testTag("teleprompter_overlay_box"),
                 shape = RoundedCornerShape(if (config.isFullScreen) 16.dp else 20.dp),
                 color = CinemaObsidian.copy(alpha = config.backgroundOpacity.coerceIn(0.05f, 0.92f)),
@@ -174,25 +217,25 @@ fun TeleprompterOverlay(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(CinemaPanel.copy(alpha = 0.75f))
-                                .pointerInput(config.isFullScreen) {
+                                .pointerInput(config.isFullScreen, isLandscape) {
                                     if (!config.isFullScreen) {
                                         detectDragGestures(
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 liveX = (liveX + dragAmount.x).coerceIn(
                                                     0f,
-                                                    (containerWidthPx - liveW).coerceAtLeast(0f)
+                                                    (logicalW - liveW).coerceAtLeast(0f)
                                                 )
                                                 liveY = (liveY + dragAmount.y).coerceIn(
                                                     0f,
-                                                    (containerHeightPx - liveH).coerceAtLeast(0f)
+                                                    (logicalH - liveH).coerceAtLeast(0f)
                                                 )
                                             },
                                             onDragEnd = {
                                                 onConfigChange(
                                                     latestConfig.copy(
-                                                        offsetXFraction = (liveX / containerWidthPx).coerceIn(0f, 0.95f),
-                                                        offsetYFraction = (liveY / containerHeightPx).coerceIn(0f, 0.95f)
+                                                        offsetXFraction = (liveX / logicalW).coerceIn(0f, 0.95f),
+                                                        offsetYFraction = (liveY / logicalH).coerceIn(0f, 0.95f)
                                                     )
                                                 )
                                             }
@@ -214,7 +257,7 @@ fun TeleprompterOverlay(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "SCRIPT",
+                                    text = if (isLandscape) "SCRIPT 16:9" else "SCRIPT",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AmberGold
                                 )
@@ -226,7 +269,7 @@ fun TeleprompterOverlay(
                                         onConfigChange(latestConfig.copy(isPlaying = !latestConfig.isPlaying))
                                     },
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(34.dp)
                                         .testTag("teleprompter_play_pause_button")
                                 ) {
                                     Icon(
@@ -242,14 +285,41 @@ fun TeleprompterOverlay(
                                         scope.launch { scrollState.scrollTo(0) }
                                     },
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(34.dp)
                                         .testTag("teleprompter_restart_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Replay,
                                         contentDescription = "Restart script",
                                         tint = TextSecondary,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        // Cycle: Auto-Rotate -> Manual Landscape -> Manual Portrait -> Auto-Rotate
+                                        val next = when {
+                                            latestConfig.autoRotateWithPhone -> latestConfig.copy(
+                                                autoRotateWithPhone = false,
+                                                manualLandscape = !isLandscape
+                                            )
+                                            else -> latestConfig.copy(
+                                                autoRotateWithPhone = true,
+                                                manualLandscape = false
+                                            )
+                                        }
+                                        onConfigChange(next)
+                                    },
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .testTag("teleprompter_rotate_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ScreenRotation,
+                                        contentDescription = "Auto-rotate or flip teleprompter orientation",
+                                        tint = if (config.autoRotateWithPhone) TealAccent else AmberGold,
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
 
@@ -258,28 +328,28 @@ fun TeleprompterOverlay(
                                         onConfigChange(latestConfig.copy(isMirrored = !latestConfig.isMirrored))
                                     },
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(34.dp)
                                         .testTag("teleprompter_mirror_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Flip,
                                         contentDescription = "Mirror teleprompter text",
                                         tint = if (config.isMirrored) TealAccent else TextSecondary,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
 
                                 IconButton(
                                     onClick = onOpenEditor,
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(34.dp)
                                         .testTag("teleprompter_edit_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Edit,
                                         contentDescription = "Edit teleprompter script and style",
                                         tint = TextPrimary,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
 
@@ -288,14 +358,14 @@ fun TeleprompterOverlay(
                                         onConfigChange(latestConfig.copy(isFullScreen = !latestConfig.isFullScreen))
                                     },
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(34.dp)
                                         .testTag("teleprompter_fullscreen_button")
                                 ) {
                                     Icon(
                                         imageVector = if (config.isFullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                                         contentDescription = "Toggle full-screen teleprompter",
                                         tint = TextPrimary,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
 
@@ -304,14 +374,14 @@ fun TeleprompterOverlay(
                                         onConfigChange(latestConfig.copy(isVisible = false, isPlaying = false))
                                     },
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(34.dp)
                                         .testTag("teleprompter_hide_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
                                         contentDescription = "Hide teleprompter",
                                         tint = TextSecondary,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
                             }
@@ -408,24 +478,24 @@ fun TeleprompterOverlay(
                                 .clip(CircleShape)
                                 .background(CinemaPanel.copy(alpha = 0.9f))
                                 .border(1.dp, AmberGold.copy(alpha = 0.7f), CircleShape)
-                                .pointerInput(Unit) {
+                                .pointerInput(isLandscape) {
                                     detectDragGestures(
                                         onDrag = { change, dragAmount ->
                                             change.consume()
                                             liveW = (liveW + dragAmount.x).coerceIn(
-                                                containerWidthPx * 0.42f,
-                                                (containerWidthPx - liveX).coerceAtLeast(containerWidthPx * 0.42f)
+                                                logicalW * 0.42f,
+                                                (logicalW - liveX).coerceAtLeast(logicalW * 0.42f)
                                             )
                                             liveH = (liveH + dragAmount.y).coerceIn(
-                                                containerHeightPx * 0.16f,
-                                                (containerHeightPx - liveY).coerceAtLeast(containerHeightPx * 0.16f)
+                                                logicalH * 0.22f,
+                                                (logicalH - liveY).coerceAtLeast(logicalH * 0.22f)
                                             )
                                         },
                                         onDragEnd = {
                                             onConfigChange(
                                                 latestConfig.copy(
-                                                    widthFraction = (liveW / containerWidthPx).coerceIn(0.42f, 1f),
-                                                    heightFraction = (liveH / containerHeightPx).coerceIn(0.16f, 0.92f)
+                                                    widthFraction = (liveW / logicalW).coerceIn(0.42f, 1f),
+                                                    heightFraction = (liveH / logicalH).coerceIn(0.16f, 0.92f)
                                                 )
                                             )
                                         }

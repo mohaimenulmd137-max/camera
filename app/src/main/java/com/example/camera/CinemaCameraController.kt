@@ -3,6 +3,7 @@ package com.example.camera
 import android.content.ContentValues
 import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import android.provider.MediaStore
@@ -34,10 +35,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.example.model.CameraEffectConfig
 import com.example.model.VideoResolutionPreset
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.hypot
 
 /**
  * Manages CameraX binding with Video-Only recording (mic never touched),
@@ -52,8 +57,31 @@ class CinemaCameraController(private val context: Context) {
 
     val surfaceProcessor = CinemaSurfaceProcessor()
     private val analysisExecutor = Executors.newSingleThreadExecutor()
-    private val segmentationAnalyzer = SubjectSegmentationAnalyzer { w, h, buf, hasSubject, rotDeg ->
+    private val mainExecutor = ContextCompat.getMainExecutor(context)
+
+    @Volatile
+    private var boundPreviewView: PreviewView? = null
+    @Volatile
+    private var latestConfig: CameraEffectConfig = CameraEffectConfig()
+
+    private val _isHeroSubjectTracked = MutableStateFlow(false)
+    val isHeroSubjectTracked: StateFlow<Boolean> = _isHeroSubjectTracked.asStateFlow()
+
+    private var smoothHeroX = 0.5f
+    private var smoothHeroY = 0.42f
+    private var lastLockedHeroX = -1f
+    private var lastLockedHeroY = -1f
+    private var lastHeroFocusTimeMs = 0L
+
+    private val segmentationAnalyzer = SubjectSegmentationAnalyzer { w, h, buf, hasSubject, rotDeg, focusX, focusY ->
         surfaceProcessor.updateSubjectMask(w, h, buf, hasSubject, rotDeg)
+        _isHeroSubjectTracked.value = hasSubject
+        if (hasSubject) {
+            handleHeroAutoFocus(focusX, focusY)
+        } else {
+            lastLockedHeroX = -1f
+            lastLockedHeroY = -1f
+        }
     }
 
     var exposureRange: IntRange = -12..12
@@ -67,6 +95,10 @@ class CinemaCameraController(private val context: Context) {
         onBound: (exposureRange: IntRange) -> Unit,
         onError: (String) -> Unit
     ) {
+        latestConfig = config
+        boundPreviewView = previewView
+        lastLockedHeroX = -1f
+        lastLockedHeroY = -1f
         surfaceProcessor.updateConfig(config)
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -87,12 +119,7 @@ class CinemaCameraController(private val context: Context) {
                 val displayRotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
                 val previewBuilder = Preview.Builder()
                     .setTargetRotation(displayRotation)
-                if (supportedFpsRange != null) {
-                    Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
-                        CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                        supportedFpsRange
-                    )
-                }
+                configureProIspOptions(previewBuilder, provider, selector, supportedFpsRange)
                 val preview = previewBuilder.build().apply {
                     surfaceProvider = previewView.surfaceProvider
                 }
@@ -108,16 +135,11 @@ class CinemaCameraController(private val context: Context) {
                 )
                 val recorder = Recorder.Builder()
                     .setQualitySelector(qualitySelector)
-                    .setTargetVideoEncodingBitRate(22_000_000)
+                    .setTargetVideoEncodingBitRate(24_000_000)
                     .build()
                 val vcBuilder = VideoCapture.Builder(recorder)
                     .setTargetRotation(displayRotation)
-                if (supportedFpsRange != null) {
-                    Camera2Interop.Extender(vcBuilder).setCaptureRequestOption(
-                        CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                        supportedFpsRange
-                    )
-                }
+                configureProIspOptions(vcBuilder, provider, selector, supportedFpsRange)
                 val vc = vcBuilder.build()
                 videoCapture = vc
 
@@ -165,6 +187,121 @@ class CinemaCameraController(private val context: Context) {
                 onError(e.localizedMessage ?: "Unable to initialize camera")
             }
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun <T> configureProIspOptions(
+        builder: androidx.camera.core.ExtendableBuilder<T>,
+        provider: ProcessCameraProvider,
+        selector: CameraSelector,
+        supportedFpsRange: Range<Int>?
+    ) {
+        val ext = Camera2Interop.Extender(builder)
+        if (supportedFpsRange != null) {
+            ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, supportedFpsRange)
+        }
+        try {
+            val info = selector.filter(provider.availableCameraInfos).firstOrNull() ?: return
+            val cam2 = Camera2CameraInfo.from(info)
+
+            // 1) Hardware Video / Optical Stabilization (smooth handheld cinema shots)
+            val stabModes = cam2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            if (stabModes != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    stabModes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION)
+                ) {
+                    ext.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
+                    )
+                } else if (stabModes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)) {
+                    ext.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    )
+                }
+            }
+            val oisModes = cam2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            if (oisModes?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) == true) {
+                ext.setCaptureRequestOption(
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                )
+            }
+
+            // 2) High-Quality Sensor Noise Reduction (cleaner low light before GL shader)
+            val nrModes = cam2.getCameraCharacteristic(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+            if (nrModes?.contains(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true) {
+                ext.setCaptureRequestOption(
+                    CaptureRequest.NOISE_REDUCTION_MODE,
+                    CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                )
+            }
+
+            // 3) Smooth Continuous Video AF + Face-Priority Metering when supported
+            val afModes = cam2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+            if (afModes?.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO) == true) {
+                ext.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                )
+            }
+            val controlModes = cam2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AVAILABLE_MODES)
+            val sceneModes = cam2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES)
+            if (controlModes?.contains(CameraMetadata.CONTROL_MODE_USE_SCENE_MODE) == true &&
+                sceneModes?.contains(CameraMetadata.CONTROL_SCENE_MODE_FACE_PRIORITY) == true
+            ) {
+                ext.setCaptureRequestOption(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_USE_SCENE_MODE)
+                ext.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_SCENE_MODE,
+                    CameraMetadata.CONTROL_SCENE_MODE_FACE_PRIORITY
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Optional Camera2 pro ISP setup skipped", e)
+        }
+    }
+
+    private fun handleHeroAutoFocus(normX: Float, normY: Float) {
+        val cfg = latestConfig
+        if (!cfg.heroAutoFocus || cfg.isFocusLocked) return
+        val pv = boundPreviewView ?: return
+        val cam = camera ?: return
+
+        smoothHeroX = if (lastLockedHeroX < 0f) normX else smoothHeroX * 0.65f + normX * 0.35f
+        smoothHeroY = if (lastLockedHeroY < 0f) normY else smoothHeroY * 0.65f + normY * 0.35f
+
+        val now = System.currentTimeMillis()
+        val movedDist = if (lastLockedHeroX < 0f) 1f else hypot(smoothHeroX - lastLockedHeroX, smoothHeroY - lastLockedHeroY)
+        if (movedDist < 0.075f || (now - lastHeroFocusTimeMs) < 1200L) return
+
+        lastLockedHeroX = smoothHeroX
+        lastLockedHeroY = smoothHeroY
+        lastHeroFocusTimeMs = now
+
+        val targetXNorm = if (cfg.isFrontCamera) 1f - smoothHeroX else smoothHeroX
+        val targetYNorm = smoothHeroY
+
+        mainExecutor.execute {
+            if (pv.width <= 0 || pv.height <= 0) return@execute
+            runCatching {
+                val point = pv.meteringPointFactory.createPoint(
+                    targetXNorm * pv.width,
+                    targetYNorm * pv.height
+                )
+                val action = FocusMeteringAction.Builder(
+                    point,
+                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                ).setAutoCancelDuration(4, TimeUnit.SECONDS).build()
+                cam.cameraControl.startFocusAndMetering(action)
+            }
+        }
+    }
+
+    fun updateTargetRotation(surfaceRotation: Int) {
+        if (activeRecording == null) {
+            runCatching { videoCapture?.targetRotation = surfaceRotation }
+        }
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
@@ -224,6 +361,7 @@ class CinemaCameraController(private val context: Context) {
     }
 
     fun applyLiveControls(config: CameraEffectConfig) {
+        latestConfig = config
         surfaceProcessor.updateConfig(config)
         val cam = camera ?: return
         val control = cam.cameraControl

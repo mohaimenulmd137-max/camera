@@ -201,28 +201,30 @@ class StudioAudioRecorder(private val context: Context) {
                 var trackIndex = -1
                 var totalSamples = 0L
 
-                // Broadcast Studio DSP state
+                // Broadcast Studio DSP state (smooth per-sample gain + warm studio EQ)
                 var hpPrevIn = 0f
                 var hpPrevOut = 0f
-                var presencePrev = 0f
+                var warmLow = 0f
+                var prevSample = 0f
                 var envRms = 0.01f
-                // Dynamic USB mics (e.g. PD100X) get extra subtle analog-style lift headroom
-                val effectiveBaseGain = boostLevel.multiplier * (if (isUsbMic) 1.25f else 1.0f)
+                var currentGain = 1.0f
+                val maxBoost = boostLevel.multiplier * (if (isUsbMic) 1.35f else 1.0f)
 
                 while (isRecordingFlag.get()) {
                     val readCount = activeRecord.read(shortBuf, 0, readSamples)
                     if (readCount > 0) {
-                        val processedCount = processStudioDsp(
+                        val nextState = processStudioDsp(
                             samples = shortBuf,
                             count = readCount,
-                            baseGain = effectiveBaseGain,
-                            state = DspState(hpPrevIn, hpPrevOut, presencePrev, envRms)
-                        ).also { newState ->
-                            hpPrevIn = newState.hpPrevIn
-                            hpPrevOut = newState.hpPrevOut
-                            presencePrev = newState.presencePrev
-                            envRms = newState.envRms
-                        }
+                            maxBoost = maxBoost,
+                            state = DspState(hpPrevIn, hpPrevOut, warmLow, prevSample, envRms, currentGain)
+                        )
+                        hpPrevIn = nextState.hpPrevIn
+                        hpPrevOut = nextState.hpPrevOut
+                        warmLow = nextState.warmLow
+                        prevSample = nextState.prevSample
+                        envRms = nextState.envRms
+                        currentGain = nextState.currentGain
 
                         var idx = 0
                         for (i in 0 until readCount) {
@@ -238,7 +240,7 @@ class StudioAudioRecorder(private val context: Context) {
                         val result = drainEncoder(codec, muxer, bufferInfo, trackIndex, muxerStarted, endOfStream = false)
                         trackIndex = result.first
                         muxerStarted = result.second
-                        _micLevel.value = processedCount.vuMeter
+                        _micLevel.value = nextState.vuMeter
                     }
                 }
 
@@ -303,69 +305,85 @@ class StudioAudioRecorder(private val context: Context) {
     private data class DspState(
         val hpPrevIn: Float,
         val hpPrevOut: Float,
-        val presencePrev: Float,
+        val warmLow: Float,
+        val prevSample: Float,
         val envRms: Float,
+        val currentGain: Float,
         val vuMeter: Float = 0f
     )
 
     private fun processStudioDsp(
         samples: ShortArray,
         count: Int,
-        baseGain: Float,
+        maxBoost: Float,
         state: DspState
     ): DspState {
         var hpIn = state.hpPrevIn
         var hpOut = state.hpPrevOut
-        var presPrev = state.presencePrev
+        var warm = state.warmLow
+        var prev = state.prevSample
         var env = state.envRms
+        var gain = state.currentGain
 
-        // 1) Measure raw block RMS after 80Hz high-pass filter
+        // 1) 85Hz high-pass rumble filter + studio warmth EQ + true block peak/RMS measurement
         var sumSq = 0.0
-        val hpAlpha = 0.9896f
+        var blockPeak = 0f
+        val hpAlpha = 0.9889f
         val floatBuf = FloatArray(count)
         for (i in 0 until count) {
             val raw = samples[i] / 32768f
             val hp = hpAlpha * (hpOut + raw - hpIn)
             hpIn = raw
             hpOut = hp
-            floatBuf[i] = hp
-            sumSq += (hp * hp).toDouble()
+
+            // Gentle chest warmth (~220Hz shelf) + subtle harsh-sibilance smoothing
+            warm = warm * 0.965f + hp * 0.035f
+            val shaped = (hp * 0.90f + prev * 0.10f) + warm * 0.14f
+            prev = hp
+
+            floatBuf[i] = shaped
+            val a = abs(shaped)
+            if (a > blockPeak) blockPeak = a
+            sumSq += (shaped * shaped).toDouble()
         }
+
         val blockRms = sqrt(sumSq / count.coerceAtLeast(1)).toFloat()
-        env = if (blockRms > env) env * 0.72f + blockRms * 0.28f else env * 0.96f + blockRms * 0.04f
+        env = if (blockRms > env) env * 0.84f + blockRms * 0.16f else env * 0.975f + blockRms * 0.025f
 
-        // 2) Adaptive broadcast makeup + soft noise gate
-        val targetRms = 0.28f
-        val desiredGain = if (env > 0.0022f) {
-            val autoLift = targetRms / env.coerceAtLeast(0.004f)
-            min(autoLift, baseGain * 1.65f).coerceAtLeast(baseGain * 0.75f)
+        // 2) Peak-safe broadcast auto-leveler (never drives peaks into clipping!)
+        val targetRms = 0.19f
+        val desiredGain = if (env > 0.0020f) {
+            (targetRms / env.coerceAtLeast(0.004f)).coerceIn(0.85f, maxBoost)
         } else {
-            // Very quiet silence floor: smoothly taper gain to reduce room hiss
-            (baseGain * 0.45f).coerceAtLeast(1.0f)
+            // Quiet pause: gently ease down so room hiss stays silent
+            1.15f
         }
+        val peakGuardGain = 0.78f / blockPeak.coerceAtLeast(0.01f)
+        val targetGain = min(desiredGain, peakGuardGain).coerceIn(0.55f, maxBoost)
 
+        // 3) Per-sample smooth analog gain glide + transparent safety limiter (> 0.82 only)
         var postSumSq = 0.0
         for (i in 0 until count) {
-            val x = floatBuf[i]
-            // Subtle Hollywood vocal presence clarity (+16% high-frequency edge)
-            val crisp = x + 0.16f * (x - presPrev)
-            presPrev = x
+            val coeff = if (targetGain < gain) 0.028f else 0.0018f
+            gain += (targetGain - gain) * coeff
 
-            // Apply high preamp gain + smooth tanh brickwall limiter (ceiling ~0.94, zero harsh clip)
-            val amplified = crisp * desiredGain
-            val limited = if (abs(amplified) > 0.65f) {
-                (0.94f * tanh((amplified / 0.94f).toDouble())).toFloat()
+            val amplified = floatBuf[i] * gain
+            val absAmp = abs(amplified)
+            val limited = if (absAmp > 0.82f) {
+                val sign = if (amplified >= 0f) 1f else -1f
+                sign * (0.82f + 0.10f * tanh(((absAmp - 0.82f) / 0.10f).toDouble()).toFloat())
             } else {
                 amplified
             }
+
             postSumSq += (limited * limited).toDouble()
             val outShort = (limited.coerceIn(-0.98f, 0.98f) * 32767f).toInt()
             samples[i] = outShort.toShort()
         }
 
         val postRms = sqrt(postSumSq / count.coerceAtLeast(1)).toFloat()
-        val vu = (postRms * 2.4f).coerceIn(0f, 1f)
-        return DspState(hpIn, hpOut, presPrev, env, vu)
+        val vu = (postRms * 2.8f).coerceIn(0f, 1f)
+        return DspState(hpIn, hpOut, warm, prev, env, gain, vu)
     }
 
     private fun feedEncoder(

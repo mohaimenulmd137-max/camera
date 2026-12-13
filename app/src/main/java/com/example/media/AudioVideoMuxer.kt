@@ -230,8 +230,10 @@ class AudioVideoMuxer(private val context: Context) {
             while (inputBuffer.hasRemaining()) {
                 val sample = inputBuffer.short / 32768f
                 val boosted = sample * gainMultiplier
-                val limited = if (kotlin.math.abs(boosted) > 0.65f) {
-                    (0.94f * kotlin.math.tanh((boosted / 0.94f).toDouble())).toFloat()
+                val absAmp = kotlin.math.abs(boosted)
+                val limited = if (absAmp > 0.82f) {
+                    val sign = if (boosted >= 0f) 1f else -1f
+                    sign * (0.82f + 0.10f * kotlin.math.tanh(((absAmp - 0.82f) / 0.10f).toDouble()).toFloat())
                 } else {
                     boosted
                 }

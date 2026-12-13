@@ -15,6 +15,7 @@ import com.example.model.DEFAULT_TELEPROMPTER_SCRIPT
 import com.example.model.FpsPreset
 import com.example.model.MicBoostLevel
 import com.example.model.RecordedClip
+import com.example.model.StudioLightingPreset
 import com.example.model.TeleprompterColor
 import com.example.model.TeleprompterConfig
 import com.example.model.TeleprompterWeight
@@ -40,6 +41,7 @@ class PreferencesRepository(private val context: Context) {
         val TP_FONT_WEIGHT = stringPreferencesKey("tp_font_weight")
         val TP_COLOR = stringPreferencesKey("tp_color")
         val TP_BG_OPACITY = floatPreferencesKey("tp_bg_opacity")
+        val TP_AUTO_ROTATE = booleanPreferencesKey("tp_auto_rotate")
         val TP_OFFSET_X = floatPreferencesKey("tp_offset_x")
         val TP_OFFSET_Y = floatPreferencesKey("tp_offset_y")
         val TP_WIDTH = floatPreferencesKey("tp_width")
@@ -54,6 +56,10 @@ class PreferencesRepository(private val context: Context) {
         val CAM_BLUR = floatPreferencesKey("cam_blur")
         val CAM_CARTOON = floatPreferencesKey("cam_cartoon")
         val CAM_CARTOON_SUBJECT_ONLY = booleanPreferencesKey("cam_cartoon_subj_only")
+        val CAM_STUDIO_LIGHTING = stringPreferencesKey("cam_studio_lighting")
+        val CAM_STUDIO_LIGHT_POWER = floatPreferencesKey("cam_studio_light_power")
+        val CAM_BG_DIM = floatPreferencesKey("cam_bg_dim")
+        val CAM_HERO_AF = booleanPreferencesKey("cam_hero_af")
         val CAM_GRADE_INTENSITY = floatPreferencesKey("cam_grade_intensity")
         val CAM_FILM_POLISH = floatPreferencesKey("cam_film_polish")
         val CAM_AUDIO_MODE = stringPreferencesKey("cam_audio_mode")
@@ -68,6 +74,7 @@ class PreferencesRepository(private val context: Context) {
             isPlaying = false,
             isFullScreen = prefs[Keys.TP_FULLSCREEN] ?: false,
             isMirrored = prefs[Keys.TP_MIRRORED] ?: false,
+            autoRotateWithPhone = prefs[Keys.TP_AUTO_ROTATE] ?: true,
             scriptText = prefs[Keys.SCRIPT] ?: DEFAULT_TELEPROMPTER_SCRIPT,
             scrollSpeedPxPerSec = prefs[Keys.TP_SPEED] ?: 42f,
             fontSizeSp = prefs[Keys.TP_FONT_SIZE] ?: 22f,
@@ -101,17 +108,23 @@ class PreferencesRepository(private val context: Context) {
             }.getOrDefault(FpsPreset.STANDARD_30),
             smartHdr = prefs[Keys.CAM_SMART_HDR] ?: 0.85f,
             lowLightMirrorGlow = prefs[Keys.CAM_MIRROR_GLOW] ?: 0.75f,
-            backgroundBlur = prefs[Keys.CAM_BLUR] ?: 0.55f,
+            backgroundBlur = prefs[Keys.CAM_BLUR] ?: 0.68f,
+            studioLighting = runCatching {
+                StudioLightingPreset.valueOf(prefs[Keys.CAM_STUDIO_LIGHTING] ?: StudioLightingPreset.HERO_SPOTLIGHT.name)
+            }.getOrDefault(StudioLightingPreset.HERO_SPOTLIGHT),
+            studioLightIntensity = prefs[Keys.CAM_STUDIO_LIGHT_POWER] ?: 0.78f,
+            backgroundDim = prefs[Keys.CAM_BG_DIM] ?: 0.42f,
+            heroAutoFocus = prefs[Keys.CAM_HERO_AF] ?: true,
             cartoonAmount = prefs[Keys.CAM_CARTOON] ?: 0.10f,
             cartoonSubjectOnly = prefs[Keys.CAM_CARTOON_SUBJECT_ONLY] ?: true,
             gradeIntensity = prefs[Keys.CAM_GRADE_INTENSITY] ?: 0.72f,
-            filmPolish = prefs[Keys.CAM_FILM_POLISH] ?: 0.25f,
+            filmPolish = prefs[Keys.CAM_FILM_POLISH] ?: 0.22f,
             audioCaptureMode = runCatching {
                 AudioCaptureMode.valueOf(prefs[Keys.CAM_AUDIO_MODE] ?: AudioCaptureMode.AUTO_STUDIO_MIC.name)
             }.getOrDefault(AudioCaptureMode.AUTO_STUDIO_MIC),
             micBoostLevel = runCatching {
-                MicBoostLevel.valueOf(prefs[Keys.CAM_MIC_BOOST] ?: MicBoostLevel.PD100X_MAX.name)
-            }.getOrDefault(MicBoostLevel.PD100X_MAX)
+                MicBoostLevel.valueOf(prefs[Keys.CAM_MIC_BOOST] ?: MicBoostLevel.STUDIO_HIGH.name)
+            }.getOrDefault(MicBoostLevel.STUDIO_HIGH)
         )
     }
 
@@ -131,6 +144,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.TP_FONT_WEIGHT] = config.fontWeight.name
             prefs[Keys.TP_COLOR] = config.textColor.name
             prefs[Keys.TP_BG_OPACITY] = config.backgroundOpacity
+            prefs[Keys.TP_AUTO_ROTATE] = config.autoRotateWithPhone
             prefs[Keys.TP_OFFSET_X] = config.offsetXFraction
             prefs[Keys.TP_OFFSET_Y] = config.offsetYFraction
             prefs[Keys.TP_WIDTH] = config.widthFraction
@@ -147,6 +161,10 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.CAM_SMART_HDR] = settings.smartHdr
             prefs[Keys.CAM_MIRROR_GLOW] = settings.lowLightMirrorGlow
             prefs[Keys.CAM_BLUR] = settings.backgroundBlur
+            prefs[Keys.CAM_STUDIO_LIGHTING] = settings.studioLighting.name
+            prefs[Keys.CAM_STUDIO_LIGHT_POWER] = settings.studioLightIntensity
+            prefs[Keys.CAM_BG_DIM] = settings.backgroundDim
+            prefs[Keys.CAM_HERO_AF] = settings.heroAutoFocus
             prefs[Keys.CAM_CARTOON] = settings.cartoonAmount
             prefs[Keys.CAM_CARTOON_SUBJECT_ONLY] = settings.cartoonSubjectOnly
             prefs[Keys.CAM_GRADE_INTENSITY] = settings.gradeIntensity
@@ -185,6 +203,10 @@ data class SavedCameraSettings(
     val smartHdr: Float,
     val lowLightMirrorGlow: Float,
     val backgroundBlur: Float,
+    val studioLighting: StudioLightingPreset,
+    val studioLightIntensity: Float,
+    val backgroundDim: Float,
+    val heroAutoFocus: Boolean,
     val cartoonAmount: Float,
     val cartoonSubjectOnly: Boolean,
     val gradeIntensity: Float,

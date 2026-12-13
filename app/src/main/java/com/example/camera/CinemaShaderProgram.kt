@@ -33,6 +33,9 @@ class CinemaShaderProgram {
     private var uSmartHdrLoc = -1
     private var uLowLightGlowLoc = -1
     private var uBgBlurLoc = -1
+    private var uStudioLightingLoc = -1
+    private var uStudioLightIntensityLoc = -1
+    private var uBgDimLoc = -1
     private var uCartoonAmountLoc = -1
     private var uCartoonSubjectOnlyLoc = -1
     private var uFilmPolishLoc = -1
@@ -90,6 +93,9 @@ class CinemaShaderProgram {
             uSmartHdrLoc = GLES20.glGetUniformLocation(programId, "uSmartHdr")
             uLowLightGlowLoc = GLES20.glGetUniformLocation(programId, "uLowLightGlow")
             uBgBlurLoc = GLES20.glGetUniformLocation(programId, "uBgBlur")
+            uStudioLightingLoc = GLES20.glGetUniformLocation(programId, "uStudioLighting")
+            uStudioLightIntensityLoc = GLES20.glGetUniformLocation(programId, "uStudioLightIntensity")
+            uBgDimLoc = GLES20.glGetUniformLocation(programId, "uBgDim")
             uCartoonAmountLoc = GLES20.glGetUniformLocation(programId, "uCartoonAmount")
             uCartoonSubjectOnlyLoc = GLES20.glGetUniformLocation(programId, "uCartoonSubjectOnly")
             uFilmPolishLoc = GLES20.glGetUniformLocation(programId, "uFilmPolish")
@@ -147,6 +153,9 @@ class CinemaShaderProgram {
         smartHdr: Float,
         lowLightGlow: Float,
         bgBlur: Float,
+        studioLightingPreset: Int,
+        studioLightIntensity: Float,
+        bgDim: Float,
         cartoonAmount: Float,
         cartoonSubjectOnly: Boolean,
         filmPolish: Float,
@@ -181,6 +190,9 @@ class CinemaShaderProgram {
             GLES20.glUniform1f(uSmartHdrLoc, smartHdr)
             GLES20.glUniform1f(uLowLightGlowLoc, lowLightGlow)
             GLES20.glUniform1f(uBgBlurLoc, bgBlur)
+            GLES20.glUniform1i(uStudioLightingLoc, studioLightingPreset)
+            GLES20.glUniform1f(uStudioLightIntensityLoc, studioLightIntensity)
+            GLES20.glUniform1f(uBgDimLoc, bgDim)
             GLES20.glUniform1f(uCartoonAmountLoc, cartoonAmount)
             GLES20.glUniform1f(uCartoonSubjectOnlyLoc, if (cartoonSubjectOnly) 1f else 0f)
             GLES20.glUniform1f(uFilmPolishLoc, filmPolish)
@@ -329,6 +341,9 @@ class CinemaShaderProgram {
             uniform float uSmartHdr;
             uniform float uLowLightGlow;
             uniform float uBgBlur;
+            uniform int uStudioLighting;
+            uniform float uStudioLightIntensity;
+            uniform float uBgDim;
             uniform float uCartoonAmount;
             uniform float uCartoonSubjectOnly;
             uniform float uFilmPolish;
@@ -433,63 +448,68 @@ class CinemaShaderProgram {
                 // Pixel-exact upright mask coordinate (works identically on Preview & VideoCapture!)
                 vec2 clampedMaskUv = clamp(vMaskUv, vec2(0.001), vec2(0.999));
                 float rawMask = texture2D(uMaskTex, clampedMaskUv).r;
-                float subjectMask = smoothstep(0.26, 0.72, rawMask);
+                float subjectMask = smoothstep(0.20, 0.78, rawMask);
 
-                float distCenter = length((clampedMaskUv - vec2(0.5, 0.46)) * vec2(1.05, 0.78));
+                float distCenter = length((clampedMaskUv - vec2(0.5, 0.45)) * vec2(1.05, 0.76));
                 float radialSubject = 1.0 - smoothstep(0.24, 0.62, distCenter);
                 float effectiveSubject = mix(radialSubject, subjectMask, uHasSubject);
 
-                // 0) Optical Sensor Denoise + Dehaze + Tack-Sharp Cinema Lens Clarity
+                // 0) Frequency-Separation Skin Beauty + Sensor Denoise + Dehaze + Optical Clarity
                 vec3 n = texture2D(uCamTex, camOffset(0.0, 1.35)).rgb;
                 vec3 s = texture2D(uCamTex, camOffset(0.0, -1.35)).rgb;
                 vec3 e = texture2D(uCamTex, camOffset(1.35, 0.0)).rgb;
                 vec3 w = texture2D(uCamTex, camOffset(-1.35, 0.0)).rgb;
 
-                vec3 workingColor = baseColor;
+                vec3 denoised = baseColor;
                 if (uLowLightGlow > 0.02) {
                     // Edge-preserving bilateral denoise clears cheap sensor grain while keeping eyes & hair sharp
-                    float wn = exp(-dot(n - baseColor, n - baseColor) * 26.0);
-                    float ws = exp(-dot(s - baseColor, s - baseColor) * 26.0);
-                    float we = exp(-dot(e - baseColor, e - baseColor) * 26.0);
-                    float ww = exp(-dot(w - baseColor, w - baseColor) * 26.0);
+                    float wn = exp(-dot(n - baseColor, n - baseColor) * 24.0);
+                    float ws = exp(-dot(s - baseColor, s - baseColor) * 24.0);
+                    float we = exp(-dot(e - baseColor, e - baseColor) * 24.0);
+                    float ww = exp(-dot(w - baseColor, w - baseColor) * 24.0);
                     float wSum = 1.0 + wn + ws + we + ww;
-                    vec3 denoised = (baseColor + n * wn + s * ws + e * we + w * ww) / wSum;
-                    workingColor = mix(baseColor, denoised, clamp(uLowLightGlow * 0.78, 0.0, 0.85));
+                    denoised = (baseColor + n * wn + s * ws + e * we + w * ww) / wSum;
                 }
+
+                // Smooth skin softly while keeping eyes/eyebrows/hair razor sharp
+                vec3 blurAvg = (n + s + e + w) * 0.25;
+                vec3 highFreq = baseColor - blurAvg;
+                float edgeDetail = smoothstep(0.025, 0.13, length(highFreq));
+                float baseSkin = skinMask(baseColor) * effectiveSubject;
+                float smoothWeight = clamp(uLowLightGlow * (0.45 + 0.45 * baseSkin * (1.0 - edgeDetail * 0.75)), 0.0, 0.88);
+                vec3 workingColor = mix(baseColor, denoised, smoothWeight);
 
                 // Clear milky sensor fog first so whites are pure and blacks have rich depth
                 workingColor = cinemaDehaze(workingColor, 0.75 + 0.25 * uSmartHdr);
 
                 if (uLowLightGlow > 0.02) {
                     float baseLum = luma(workingColor);
-                    // Only lift genuinely dark shadow areas (0.04..0.44), never wash out bright rooms!
-                    float darkFactor = (1.0 - smoothstep(0.06, 0.46, baseLum)) * smoothstep(0.01, 0.06, baseLum);
-                    float subjWeight = mix(0.22, 1.0, effectiveSubject);
+                    float darkFactor = (1.0 - smoothstep(0.06, 0.48, baseLum)) * smoothstep(0.01, 0.06, baseLum);
+                    float subjWeight = mix(0.18, 1.0, effectiveSubject);
 
                     vec3 relit = pow(max(workingColor, vec3(0.002)), vec3(mix(1.0, 0.76, uLowLightGlow * darkFactor * subjWeight)));
-                    // Studio key-light skin glow on subject
+                    // Studio key-light radiance targeted onto the person
                     float skin = skinMask(relit);
-                    relit += relit * vec3(1.04, 1.01, 0.96) * (0.10 * uLowLightGlow * subjWeight * (0.4 + 0.6 * skin));
+                    relit += relit * vec3(1.04, 1.01, 0.96) * (0.11 * uLowLightGlow * subjWeight * (0.35 + 0.65 * skin));
 
-                    // Cinema Prime Lens Micro-Clarity (unsharp detail on eyes, hair, and textures)
-                    vec3 blurAvg = (n + s + e + w) * 0.25;
-                    vec3 highFreq = baseColor - blurAvg;
-                    float clarityGain = (0.36 + 0.34 * subjWeight) * (0.45 + 0.55 * uLowLightGlow);
+                    // Edge-protected optical clarity: razor sharp on eyes, hair & clothes without roughening flat skin
+                    float clarityGain = (0.26 + 0.48 * subjWeight * (0.35 + 0.65 * edgeDetail)) * (0.45 + 0.55 * uLowLightGlow);
                     relit += highFreq * clarityGain;
 
                     // Natural healthy skin & color brilliance
                     float rLum = luma(relit);
-                    relit = mix(vec3(rLum), relit, 1.0 + 0.14 * uLowLightGlow * subjWeight);
+                    relit = mix(vec3(rLum), relit, 1.0 + 0.16 * uLowLightGlow * subjWeight);
                     workingColor = clamp(relit, 0.0, 1.0);
                 }
 
                 // 1) Smart HDR Highlight Protection & Filmic 3D Contrast
                 workingColor = smartHdrToneMap(workingColor, uSmartHdr);
 
-                // 2) Subject-Preserving Creamy DSLR Circular Bokeh
-                float blurWeight = (1.0 - effectiveSubject) * uBgBlur;
+                // 2) Subject-vs-Background 3D Depth Separation + Creamy DSLR Circular Bokeh + Studio Backdrop Dim
+                float bgZone = 1.0 - effectiveSubject;
+                float blurWeight = bgZone * uBgBlur;
                 if (blurWeight > 0.02) {
-                    float r = 3.5 + blurWeight * 15.5;
+                    float r = 4.5 + blurWeight * 18.0;
                     vec3 acc = workingColor * 1.5;
                     acc += texture2D(uCamTex, camOffset( r,  0.0)).rgb;
                     acc += texture2D(uCamTex, camOffset(-r,  0.0)).rgb;
@@ -505,6 +525,51 @@ class CinemaShaderProgram {
                     acc += texture2D(uCamTex, camOffset( 0.22 * r, -0.45 * r)).rgb;
                     vec3 blurred = smartHdrToneMap(cinemaDehaze(acc / 13.5, 0.7), uSmartHdr * 0.75);
                     workingColor = mix(workingColor, blurred, clamp(blurWeight * 1.15, 0.0, 1.0));
+                }
+
+                // Dim background environment smoothly so the Hero stays in spotlight even in bright rooms
+                if (uBgDim > 0.01) {
+                    float bgFade = bgZone * clamp(uBgDim, 0.0, 1.0);
+                    float bgLum = luma(workingColor);
+                    vec3 moodyBg = mix(vec3(bgLum), workingColor, 0.88);
+                    moodyBg *= mix(1.0, 0.46, bgFade);
+                    workingColor = mix(workingColor, moodyBg, bgFade);
+                }
+
+                // 2.5) Virtual 3-Point Cinema Studio Lighting (Key Light + Soft Fill + Hero Edge Rim Light)
+                if (uStudioLighting > 0 && uStudioLightIntensity > 0.02) {
+                    float mN = texture2D(uMaskTex, clamp(clampedMaskUv + vec2(0.0, -0.010), 0.001, 0.999)).r;
+                    float mS = texture2D(uMaskTex, clamp(clampedMaskUv + vec2(0.0,  0.010), 0.001, 0.999)).r;
+                    float mE = texture2D(uMaskTex, clamp(clampedMaskUv + vec2( 0.010, 0.0), 0.001, 0.999)).r;
+                    float mW = texture2D(uMaskTex, clamp(clampedMaskUv + vec2(-0.010, 0.0), 0.001, 0.999)).r;
+                    float edgeGrad = length(vec2(mE - mW, mS - mN));
+                    float rimMask = smoothstep(0.06, 0.36, edgeGrad) * smoothstep(0.16, 0.72, rawMask) * uHasSubject;
+
+                    float keyPos = 1.0 - smoothstep(0.15, 0.88, length(clampedMaskUv - vec2(0.42, 0.35)));
+                    float relief = clamp((luma(w) - luma(e)) * 1.3 + (luma(n) - luma(s)) * 0.9, -0.12, 0.22);
+                    float inten = uStudioLightIntensity;
+                    float lumNow = luma(workingColor);
+
+                    if (uStudioLighting == 1) {
+                        // Hero Spotlight: crisp key light + shadow fill + golden-white hair/shoulder rim
+                        workingColor += workingColor * (0.16 + 0.14 * keyPos + relief * 0.25) * inten * effectiveSubject;
+                        workingColor += vec3(0.032, 0.028, 0.024) * (1.0 - lumNow) * inten * effectiveSubject;
+                        workingColor += vec3(1.0, 0.94, 0.84) * rimMask * (0.34 * inten);
+                    } else if (uStudioLighting == 2) {
+                        // Soft Studio Beauty: even 360 softbox wrap + gentle pearl hair light
+                        workingColor += workingColor * (0.18 * inten * effectiveSubject);
+                        workingColor += vec3(0.042, 0.039, 0.036) * (1.0 - lumNow) * inten * effectiveSubject;
+                        workingColor += vec3(0.96, 0.98, 1.0) * rimMask * (0.24 * inten);
+                    } else if (uStudioLighting == 3) {
+                        // Golden Key: warm studio sunlight key + glowing amber rim
+                        workingColor += workingColor * vec3(1.08, 0.98, 0.84) * (0.15 + 0.16 * keyPos) * inten * effectiveSubject;
+                        workingColor += vec3(1.0, 0.80, 0.44) * rimMask * (0.40 * inten);
+                    } else if (uStudioLighting == 4) {
+                        // Dramatic Rim: sculpted key + crisp cinema cyan-white rim contour
+                        workingColor += workingColor * (0.14 + relief * 0.35) * inten * effectiveSubject;
+                        workingColor += vec3(0.62, 0.88, 1.0) * rimMask * (0.44 * inten);
+                    }
+                    workingColor = clamp(workingColor, 0.0, 1.0);
                 }
 
                 // 3) Subtle Cartoon / Cel-Shaded Subject Stylization (preserves facial sharpness at low values)

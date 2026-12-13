@@ -16,9 +16,9 @@ enum class AudioCaptureMode(val label: String, val subtitle: String) {
 }
 
 enum class MicBoostLevel(val label: String, val multiplier: Float, val subtitle: String) {
-    BALANCED("Normal (+6dB)", 2.0f, "For loud rooms or built-in mic"),
-    STUDIO_HIGH("Studio High (+12dB)", 4.0f, "Recommended for clear Hollywood voice"),
-    PD100X_MAX("Max USB / PD100X (+20dB)", 9.5f, "Maximum gain + limiter for dynamic mics")
+    BALANCED("Natural Clean (+4dB)", 1.6f, "Zero-clip natural voice for loud rooms"),
+    STUDIO_HIGH("Studio Pro (Auto)", 3.2f, "Smart peak-safe broadcast leveler"),
+    PD100X_MAX("USB / PD100X Lift", 5.5f, "Extra lift + peak guard for dynamic mics")
 }
 
 enum class CinemaLut(
@@ -114,15 +114,32 @@ enum class TeleprompterColor(val label: String, val colorLong: Long) {
     BLACK("Ink", 0xFF090B0F)
 }
 
+enum class StudioLightingPreset(
+    val id: Int,
+    val label: String,
+    val badge: String,
+    val accentColor: Color
+) {
+    HERO_SPOTLIGHT(1, "Hero Spot", "HERO", Color(0xFFFFD166)),
+    SOFT_BEAUTY(2, "Soft Studio", "SOFT", Color(0xFFF8FAFC)),
+    GOLDEN_KEY(3, "Golden Key", "GOLD", Color(0xFFFFA94D)),
+    DRAMATIC_RIM(4, "Dramatic Rim", "RIM", Color(0xFF38BDF8)),
+    NATURAL(0, "Ambient", "OFF", Color(0xFF64748B))
+}
+
 data class CameraEffectConfig(
     val lut: CinemaLut = CinemaLut.NATURAL_PRO,
     val gradeIntensity: Float = 0.72f,
     val smartHdr: Float = 0.85f,
     val lowLightMirrorGlow: Float = 0.75f,
-    val backgroundBlur: Float = 0.55f,
+    val backgroundBlur: Float = 0.68f,
+    val studioLighting: StudioLightingPreset = StudioLightingPreset.HERO_SPOTLIGHT,
+    val studioLightIntensity: Float = 0.78f,
+    val backgroundDim: Float = 0.42f,
+    val heroAutoFocus: Boolean = true,
     val cartoonAmount: Float = 0.10f,
     val cartoonSubjectOnly: Boolean = true,
-    val filmPolish: Float = 0.25f,
+    val filmPolish: Float = 0.22f,
     val aspectRatio: AspectRatioPreset = AspectRatioPreset.REELS_9_16,
     val resolution: VideoResolutionPreset = VideoResolutionPreset.FHD_1080,
     val fps: FpsPreset = FpsPreset.STANDARD_30,
@@ -131,9 +148,10 @@ data class CameraEffectConfig(
     val isTorchOn: Boolean = false,
     val isFrontFillLightOn: Boolean = false,
     val isFocusLocked: Boolean = false,
+    val showGrid: Boolean = false,
     val linearZoom: Float = 0f,
     val audioCaptureMode: AudioCaptureMode = AudioCaptureMode.AUTO_STUDIO_MIC,
-    val micBoostLevel: MicBoostLevel = MicBoostLevel.PD100X_MAX
+    val micBoostLevel: MicBoostLevel = MicBoostLevel.STUDIO_HIGH
 )
 
 data class TeleprompterConfig(
@@ -141,6 +159,8 @@ data class TeleprompterConfig(
     val isPlaying: Boolean = false,
     val isFullScreen: Boolean = false,
     val isMirrored: Boolean = false,
+    val autoRotateWithPhone: Boolean = true,
+    val manualLandscape: Boolean = false,
     val scriptText: String = DEFAULT_TELEPROMPTER_SCRIPT,
     val scrollSpeedPxPerSec: Float = 42f,
     val fontSizeSp: Float = 22f,

@@ -42,6 +42,7 @@ import com.example.model.AspectRatioPreset
 import com.example.model.CameraEffectConfig
 import com.example.model.CinemaLut
 import com.example.model.FpsPreset
+import com.example.model.StudioLightingPreset
 import com.example.model.VideoResolutionPreset
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CinemaBorder
@@ -161,7 +162,101 @@ fun CinemaControlsSheet(
                 testTag = "slider_smart_hdr"
             )
 
-            // 3) Subject Bokeh Blur & Cartoon Intensity
+            // 3) Virtual 3-Point Studio Lighting & Background Spotlight
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Virtual 3-Point Studio Lighting", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StudioLightingPreset.entries.forEach { preset ->
+                        val selected = config.studioLighting == preset
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(84.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (selected) CinemaPanel else CinemaObsidian)
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) preset.accentColor else CinemaBorder,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onConfigChange(config.copy(studioLighting = preset)) }
+                                .padding(vertical = 10.dp, horizontal = 6.dp)
+                                .testTag("studio_light_${preset.name.lowercase()}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(preset.accentColor.copy(alpha = if (selected) 1f else 0.72f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = preset.badge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CinemaObsidian
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = preset.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) preset.accentColor else TextPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            SliderControlRow(
+                label = "Studio Key + Rim Light Power",
+                valueText = "${(config.studioLightIntensity * 100).roundToInt()}%",
+                value = config.studioLightIntensity,
+                accentColor = AmberGold,
+                onValueChange = { onConfigChange(config.copy(studioLightIntensity = it)) },
+                testTag = "slider_studio_light_power"
+            )
+
+            SliderControlRow(
+                label = "Background Spotlight Dim",
+                valueText = "${(config.backgroundDim * 100).roundToInt()}%",
+                value = config.backgroundDim,
+                accentColor = TealAccent,
+                onValueChange = { onConfigChange(config.copy(backgroundDim = it)) },
+                testTag = "slider_bg_dim"
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CinemaPanel)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Hero Auto-Focus Tracking", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Locks focus & exposure onto moving subject without hunting",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+                }
+                Switch(
+                    checked = config.heroAutoFocus,
+                    onCheckedChange = { onConfigChange(config.copy(heroAutoFocus = it)) },
+                    colors = SwitchDefaults.colors(checkedThumbColor = CinemaObsidian, checkedTrackColor = TealAccent),
+                    modifier = Modifier.testTag("switch_hero_autofocus")
+                )
+            }
+
+            // 4) Subject Bokeh Blur & Cartoon Intensity
             SliderControlRow(
                 label = "Subject Bokeh Background Blur",
                 valueText = "${(config.backgroundBlur * 100).roundToInt()}%",

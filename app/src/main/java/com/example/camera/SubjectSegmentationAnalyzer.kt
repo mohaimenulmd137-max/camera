@@ -13,8 +13,9 @@ import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Runs ML Kit Selfie Segmentation on ImageAnalysis frames and streams a compact
- * confidence mask to the OpenGL shader without blocking camera frames.
+ * Runs ML Kit Selfie Segmentation on ImageAnalysis frames, applies temporal smoothing
+ * so fast hand gestures stay crisp without flicker, and computes upper-body/head
+ * focus coordinates for zero-hunting Hero Auto-Focus tracking.
  */
 class SubjectSegmentationAnalyzer(
     private val onMaskReady: (
@@ -22,7 +23,9 @@ class SubjectSegmentationAnalyzer(
         height: Int,
         maskBytes: ByteBuffer,
         hasSubject: Boolean,
-        rotationDegrees: Int
+        rotationDegrees: Int,
+        subjectFocusX: Float,
+        subjectFocusY: Float
     ) -> Unit
 ) : ImageAnalysis.Analyzer {
 
@@ -34,6 +37,7 @@ class SubjectSegmentationAnalyzer(
 
     private val isBusy = AtomicBoolean(false)
     private var reusableBuffer: ByteBuffer? = null
+    private var previousSmoothMask: FloatArray? = null
 
     @OptIn(ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
@@ -60,19 +64,52 @@ class SubjectSegmentationAnalyzer(
                     ByteBuffer.allocateDirect(total).also { reusableBuffer = it }
                 }
 
+                val prev = previousSmoothMask?.takeIf { it.size == total }
+                val nextSmooth = if (prev != null) prev else FloatArray(total)
+
                 var sum = 0f
                 var maxConf = 0f
-                for (i in 0 until total) {
-                    val conf = floatBuf.get()
-                    sum += conf
-                    if (conf > maxConf) maxConf = conf
-                    val byteVal = (conf.coerceIn(0f, 1f) * 255f).toInt().toByte()
-                    outBuf.put(byteVal)
+                var weightedX = 0f
+                var weightTotal = 0f
+                var minY = height
+                var maxY = 0
+
+                for (y in 0 until height) {
+                    val rowOffset = y * width
+                    for (x in 0 until width) {
+                        val idx = rowOffset + x
+                        val rawConf = floatBuf.get().coerceIn(0f, 1f)
+                        val smoothed = if (prev != null) {
+                            (rawConf * 0.72f + prev[idx] * 0.28f).coerceIn(0f, 1f)
+                        } else {
+                            rawConf
+                        }
+                        nextSmooth[idx] = smoothed
+                        sum += smoothed
+                        if (smoothed > maxConf) maxConf = smoothed
+                        if (smoothed > 0.45f) {
+                            weightedX += x * smoothed
+                            weightTotal += smoothed
+                            if (y < minY) minY = y
+                            if (y > maxY) maxY = y
+                        }
+                        outBuf.put((smoothed * 255f).toInt().toByte())
+                    }
                 }
+                previousSmoothMask = nextSmooth
                 outBuf.flip()
+
                 val meanConf = if (total > 0) sum / total else 0f
-                val hasSubject = maxConf > 0.55f && meanConf in 0.02f..0.95f
-                onMaskReady(width, height, outBuf, hasSubject, rotationDegrees)
+                val hasSubject = maxConf > 0.55f && meanConf in 0.02f..0.95f && weightTotal > 4f
+                val focusX = if (hasSubject && width > 0) {
+                    (weightedX / weightTotal / width).coerceIn(0.10f, 0.90f)
+                } else 0.5f
+                val focusY = if (hasSubject && height > 0 && maxY >= minY) {
+                    // Aim AF/AE at the upper ~28% of the detected person (face & eyes!)
+                    ((minY + (maxY - minY) * 0.28f) / height).coerceIn(0.10f, 0.85f)
+                } else 0.42f
+
+                onMaskReady(width, height, outBuf, hasSubject, rotationDegrees, focusX, focusY)
             }
             .addOnFailureListener { e ->
                 Log.w(TAG, "Segmentation failed", e)
